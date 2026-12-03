@@ -229,6 +229,22 @@ async def test_langfuse_generation_id_metadata_names_the_exported_observation(
 
 
 @pytest.mark.asyncio
+async def test_langfuse_generation_is_named_after_the_model_for_a_key_with_an_alias(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": "Hello!"}],
+        mock_response="Hello! How can I assist you today?",
+        metadata={"trace_id": trace_id, "user_api_key_alias": "team-a-key"},
+    )
+    await _flush_langfuse()
+    generation: Final = next(span for span in _exported_spans(route) if span["trace_id"] == resolve_trace_id(trace_id))
+    assert generation["name"] == "gpt-3.5-turbo"
+
+
+@pytest.mark.asyncio
 async def test_langfuse_logging_completion_with_langfuse_metadata(
     langfuse_export: tuple[respx.Route, str],
 ) -> None:

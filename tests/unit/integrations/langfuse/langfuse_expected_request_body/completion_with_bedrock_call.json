@@ -1,5 +1,5 @@
 {
-    "name": "litellm-acompletion",
+    "name": "bedrock/us.anthropic.claude-haiku-4-5-20251001-v1:0",
     "parent_span_id": null,
     "attributes": {
         "langfuse.observation.input": {

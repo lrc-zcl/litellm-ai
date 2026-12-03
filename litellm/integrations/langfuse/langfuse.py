@@ -947,14 +947,13 @@ class LangFuseLogger:
                         cache_read_input_tokens=cache_read_input_tokens,
                     )
 
+            custom_llm_provider: Final = cast(str | None, kwargs.get("custom_llm_provider"))
+            model_name: Final = reconstruct_model_name(kwargs.get("model", ""), custom_llm_provider, metadata)
             requested_generation_name: Final = clean_metadata.pop("generation_name", None)
-            _user_api_key_alias: Final = cast(str | None, clean_metadata.get("user_api_key_alias", None))
             generation_name: Final = (
                 str(requested_generation_name)
                 if requested_generation_name is not None
-                else f"litellm:{_user_api_key_alias}"
-                if _user_api_key_alias is not None
-                else f"litellm-{cast(str, kwargs.get('call_type', 'completion'))}"
+                else model_name or f"litellm-{cast(str, kwargs.get('call_type', 'completion'))}"
             )
 
             if response_obj is not None:
@@ -964,9 +963,6 @@ class LangFuseLogger:
 
             if system_fingerprint is not None:
                 optional_params["system_fingerprint"] = system_fingerprint
-
-            custom_llm_provider: Final = cast(str | None, kwargs.get("custom_llm_provider"))
-            model_name: Final = reconstruct_model_name(kwargs.get("model", ""), custom_llm_provider, metadata)
 
             generation_params = {
                 "name": generation_name,

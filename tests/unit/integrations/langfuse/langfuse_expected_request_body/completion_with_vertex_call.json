@@ -1,5 +1,5 @@
 {
-    "name": "litellm-acompletion",
+    "name": "gemini-3-flash-preview",
     "parent_span_id": null,
     "attributes": {
         "langfuse.observation.cost_details": {
