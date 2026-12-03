@@ -14,7 +14,7 @@
 #   docker compose up -d --no-deps --wait litellm-1
 #   docker compose up -d --no-deps --wait litellm-2
 #
-# After editing config.yaml:   docker compose restart litellm-1 && docker compose restart litellm-2
+# After editing ha-config.yaml: docker compose restart litellm-1 && docker compose restart litellm-2
 # After editing nginx.conf:    docker compose exec nginx nginx -s reload
 #
 # Taking over a database from an older deployment: set POSTGRES_VOLUME in .env to that deployment's
@@ -41,7 +41,7 @@ x-litellm: &litellm
   restart: unless-stopped
   logging: *logging
   volumes:
-    - ./config.yaml:/app/config.yaml:ro
+    - ./ha-config.yaml:/app/config.yaml:ro
   command:
     - "--config"
     - "/app/config.yaml"
