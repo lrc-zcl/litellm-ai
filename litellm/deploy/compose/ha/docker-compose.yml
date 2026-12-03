@@ -1,5 +1,18 @@
 # Two LiteLLM instances behind nginx, with Postgres and Redis, built from this checkout.
 #
+# What runs, and the most each container may use. Sized for an 8 core, 15 GB host:
+#
+#   service     containers   workers each   CPU limit each   memory limit each   set in .env
+#   litellm     2            2              3                3G                  LITELLM_WORKERS, LITELLM_CPUS, LITELLM_MEMORY
+#   postgres    1            -              2                2G                  POSTGRES_CPUS, POSTGRES_MEMORY
+#   redis       1            -              1                1G                  REDIS_CPUS, REDIS_MEMORY, REDIS_MAXMEMORY
+#   nginx       1            auto           no limit         no limit
+#
+# That is 4 proxy worker processes and at most 9G of memory in total. The limits are ceilings, not
+# reservations, so the CPU limits may add up to more than the host has. A container that passes its
+# memory limit is killed and restarted. The number of instances is fixed at two: a third needs its own
+# service below and its own `server` line in nginx.conf.
+#
 # First deploy, from this directory:
 #   cp .env.example .env && chmod 600 .env      # then fill in every empty value
 #   mkdir -p certs && chmod 700 certs
@@ -50,12 +63,12 @@ x-litellm: &litellm
     - "--host"
     - "0.0.0.0"
     - "--num_workers"
-    - "2"
+    - "${LITELLM_WORKERS:-2}"
   deploy:
     resources:
       limits:
-        cpus: "3"
-        memory: 3G
+        cpus: "${LITELLM_CPUS:-3}"
+        memory: ${LITELLM_MEMORY:-3G}
   ulimits:
     nofile:
       soft: 65535
@@ -122,8 +135,8 @@ services:
     deploy:
       resources:
         limits:
-          cpus: "2"
-          memory: 2G
+          cpus: "${POSTGRES_CPUS:-2}"
+          memory: ${POSTGRES_MEMORY:-2G}
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
       interval: 5s
@@ -141,15 +154,15 @@ services:
       redis-server
       --requirepass ${REDIS_PASSWORD:?set it in .env}
       --appendonly yes
-      --maxmemory 512mb
+      --maxmemory ${REDIS_MAXMEMORY:-512mb}
       --maxmemory-policy allkeys-lru
     volumes:
       - redisdata:/data
     deploy:
       resources:
         limits:
-          cpus: "1"
-          memory: 1G
+          cpus: "${REDIS_CPUS:-1}"
+          memory: ${REDIS_MEMORY:-1G}
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 5s

@@ -7,6 +7,21 @@
 
 部署用的文件都在 `litellm/deploy/compose/ha/`，下面的命令都在这个目录里执行。
 
+## 启动了什么
+
+| 服务 | 容器数 | 每个容器的 worker | 每个容器的 CPU 上限 | 每个容器的内存上限 | 在 `.env` 里对应的变量 |
+|---|---|---|---|---|---|
+| litellm | 2 | 2 | 3 核 | 3G | `LITELLM_WORKERS`、`LITELLM_CPUS`、`LITELLM_MEMORY` |
+| postgres | 1 | 不适用 | 2 核 | 2G | `POSTGRES_CPUS`、`POSTGRES_MEMORY` |
+| redis | 1 | 不适用 | 1 核 | 1G | `REDIS_CPUS`、`REDIS_MEMORY`、`REDIS_MAXMEMORY` |
+| nginx | 1 | 自动 | 不限 | 不限 | 无 |
+
+合计 4 个网关 worker 进程，内存上限加起来 9G，按 8 核 15G 的机器配的。这些数字是上限，不是预留。容器超过内存上限会被杀掉并自动重启。
+
+实例数固定是 2 个。要加第三个，需要在 `docker-compose.yml` 里加一个服务，并在 `nginx.conf` 的 `upstream` 里加一行。
+
+改完 `.env` 里的这些值之后，执行 `docker compose up -d` 生效。
+
 ## 第一步 把代码放到服务器上
 
 把整个仓库传到服务器，然后进入部署目录。
