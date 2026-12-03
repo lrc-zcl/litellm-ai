@@ -1,0 +1,215 @@
+# Two LiteLLM instances behind nginx, with Postgres and Redis, built from this checkout.
+#
+# First deploy, from this directory:
+#   cp .env.example .env && chmod 600 .env      # then fill in every empty value
+#   mkdir -p certs && chmod 700 certs
+#   openssl req -x509 -newkey rsa:2048 -nodes -days 730 -keyout certs/server.key -out certs/server.crt \
+#     -subj "/CN=<server ip>" -addext "subjectAltName=IP:<server ip>,IP:127.0.0.1,DNS:localhost"
+#   chmod 600 certs/server.key
+#   docker compose build
+#   docker compose up -d
+#
+# Upgrade without downtime, one instance at a time:
+#   docker compose build
+#   docker compose up -d --no-deps --wait litellm-1
+#   docker compose up -d --no-deps --wait litellm-2
+#
+# After editing config.yaml:   docker compose restart litellm-1 && docker compose restart litellm-2
+# After editing nginx.conf:    docker compose exec nginx nginx -s reload
+#
+# Taking over a database from an older deployment: set POSTGRES_VOLUME in .env to that deployment's
+# volume name (docker volume ls), or the stack starts on a new empty database. Keep the old
+# LITELLM_SALT_KEY and LITELLM_MASTER_KEY too, since stored credentials are encrypted with them.
+#
+# nginx.conf allows the sensitive routes only from 127.0.0.1 and this network's gateway. When the
+# subnet below collides with another Docker network, change it here and in nginx.conf together.
+name: ${COMPOSE_PROJECT_NAME:-litellm}
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+x-litellm: &litellm
+  image: ${LITELLM_IMAGE:-litellm-ha:local}
+  build:
+    context: ../../../..
+    dockerfile: litellm/deploy/docker/Dockerfile
+    target: runtime
+  pull_policy: never
+  restart: unless-stopped
+  logging: *logging
+  volumes:
+    - ./config.yaml:/app/config.yaml:ro
+  command:
+    - "--config"
+    - "/app/config.yaml"
+    - "--port"
+    - "4000"
+    - "--host"
+    - "0.0.0.0"
+    - "--num_workers"
+    - "2"
+  deploy:
+    resources:
+      limits:
+        cpus: "3"
+        memory: 3G
+  ulimits:
+    nofile:
+      soft: 65535
+      hard: 65535
+    nproc:
+      soft: 65535
+      hard: 65535
+  healthcheck:
+    test:
+      - CMD
+      - python3
+      - -c
+      - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"
+    interval: 10s
+    timeout: 5s
+    retries: 5
+    start_period: 120s
+  networks:
+    - litellm
+
+x-litellm-environment: &litellm-environment
+  STORE_MODEL_IN_DB: "True"
+  LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set it in .env}
+  LITELLM_SALT_KEY: ${LITELLM_SALT_KEY:?set it in .env}
+  DATABASE_URL: postgresql://litellm:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/litellm
+  LITELLM_MIGRATION_DIR: /tmp/litellm-migrations
+  REDIS_HOST: redis
+  REDIS_PORT: 6379
+  REDIS_PASSWORD: ${REDIS_PASSWORD:?set it in .env}
+  LITELLM_COORDINATION_REDIS_HOST: redis
+  LITELLM_COORDINATION_REDIS_PORT: 6379
+  LITELLM_COORDINATION_REDIS_PASSWORD: ${REDIS_PASSWORD}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  AWS_BEARER_TOKEN_BEDROCK: ${AWS_BEARER_TOKEN_BEDROCK:-}
+  AWS_REGION: ${AWS_REGION:-us-west-2}
+  UI_USERNAME: ${UI_USERNAME:-admin}
+  UI_PASSWORD: ${UI_PASSWORD:?set it in .env}
+  LITELLM_LOCAL_MODEL_COST_MAP: "True"
+  NO_DOCS: "True"
+  NO_REDOC: "True"
+  FORWARDED_ALLOW_IPS: "*"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: litellm-postgres
+    restart: unless-stopped
+    logging: *logging
+    environment:
+      POSTGRES_USER: litellm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      POSTGRES_DB: litellm
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    command: >
+      postgres
+      -c max_connections=200
+      -c shared_buffers=1GB
+      -c effective_cache_size=3GB
+      -c work_mem=16MB
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=16MB
+      -c random_page_cost=1.1
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2G
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U litellm -d litellm"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - litellm
+
+  redis:
+    image: redis:7-alpine
+    container_name: litellm-redis
+    restart: unless-stopped
+    logging: *logging
+    command: >
+      redis-server
+      --requirepass ${REDIS_PASSWORD:?set it in .env}
+      --appendonly yes
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: 1G
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - litellm
+
+  litellm-1:
+    <<: *litellm
+    container_name: litellm-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      <<: *litellm-environment
+
+  # Starts after litellm-1 is healthy and leaves the schema alone, so only one instance migrates.
+  litellm-2:
+    <<: *litellm
+    container_name: litellm-2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      litellm-1:
+        condition: service_healthy
+    environment:
+      <<: *litellm-environment
+      DISABLE_SCHEMA_UPDATE: "true"
+
+  nginx:
+    image: nginx:alpine
+    container_name: litellm-nginx
+    restart: unless-stopped
+    logging: *logging
+    ports:
+      - "${LITELLM_PORT:-9527}:9527"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    depends_on:
+      - litellm-1
+      - litellm-2
+    networks:
+      - litellm
+
+volumes:
+  pgdata:
+    name: ${POSTGRES_VOLUME:-litellm_pgdata}
+  redisdata:
+    name: ${REDIS_VOLUME:-litellm_redisdata}
+
+networks:
+  litellm:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+          gateway: 172.28.0.1
