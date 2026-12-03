@@ -26,6 +26,10 @@
 #   docker compose build
 #   docker compose up -d --no-deps --wait litellm-1
 #   docker compose up -d --no-deps --wait litellm-2
+#   docker compose exec nginx nginx -s reload
+#
+# nginx looks up the instances' addresses once, when it loads its config. A recreated instance may
+# come back on a new address, and nginx answers 502 for it until that reload.
 #
 # After editing ha-config.yaml: docker compose restart litellm-1 && docker compose restart litellm-2
 # After editing nginx.conf:    docker compose exec nginx nginx -s reload

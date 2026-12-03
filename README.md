@@ -57,8 +57,8 @@ openssl rand -hex 8     # UI_PASSWORD
 mkdir -p certs && chmod 700 certs
 openssl req -x509 -newkey rsa:2048 -nodes -days 730 \
   -keyout certs/server.key -out certs/server.crt \
-  -subj "/CN=<服务器IP>" \
-  -addext "subjectAltName=IP:<服务器IP>,IP:127.0.0.1,DNS:localhost"
+  -subj "/CN=10.74.13.111" \
+  -addext "subjectAltName=IP:10.74.13.111,IP:127.0.0.1,DNS:localhost"
 chmod 600 certs/server.key
 ```
 
@@ -153,7 +153,10 @@ curl -k https://localhost:9527/key/generate \
 docker compose build
 docker compose up -d --no-deps --wait litellm-1
 docker compose up -d --no-deps --wait litellm-2
+docker compose exec nginx nginx -s reload
 ```
+
+最后一条不能省。实例重建后 IP 可能会变，nginx 只在加载配置时解析一次地址，不重新加载就会返回 502。
 
 改了 `ha-config.yaml` 之后，逐个重启。
 
@@ -173,6 +176,32 @@ docker compose exec nginx nginx -s reload
 ```bash
 docker compose logs -f litellm-1
 ```
+
+## 出现 502 Bad Gateway 怎么办
+
+502 表示 nginx 连不上后面的 litellm 实例。按顺序检查。
+
+1. 看两个实例的状态。
+
+   ```bash
+   docker compose ps
+   ```
+
+   显示 `health: starting` 说明还在启动，第一次启动要升级表结构，等几分钟再试。显示 `healthy` 但是仍然 502，执行第 2 步。显示 `unhealthy` 或者 `Restarting`，执行第 3 步。
+
+2. 让 nginx 重新解析实例地址。
+
+   ```bash
+   docker compose exec nginx nginx -s reload
+   ```
+
+3. 看实例为什么起不来。
+
+   ```bash
+   docker compose logs --tail 100 litellm-1
+   ```
+
+   接管旧数据库时最常见的原因是 `.env` 里的 `POSTGRES_PASSWORD` 和旧部署的不一样，日志里会出现 `password authentication failed`。
 
 ## 需要知道的限制
 
