@@ -244,7 +244,7 @@ def trace_attributes(
 
 def observation_attributes(
     *,
-    observation_type: Literal["generation", "span"],
+    observation_type: Literal["generation", "span", "tool"],
     input: object = None,
     output: object = None,
     metadata: object = None,
@@ -424,6 +424,32 @@ def start_child_span(
         attributes=_present(chain((public_entry,), attributes.items())),
     )
     return LangfuseObservation(span=span, public=parent.public)
+
+
+def start_trace_observation(
+    *,
+    tracing: LangfuseTracing,
+    trace_id: str,
+    name: str,
+    start_time: datetime | float | None,
+    public: bool | None,
+    attributes: Mapping[str, AttributeValue],
+) -> LangfuseObservation:
+    """Create an observation that joins a trace beside its generations, such as a tool the caller ran between them.
+
+    It hangs the way a continuation does, so it never claims the trace's name or I/O.
+    """
+    public_entry: Final[tuple[str, bool | None]] = (LangfuseOtelSpanAttributes.TRACE_PUBLIC, public)
+    span: Final = _start_span(
+        tracing.tracer,
+        name=name,
+        context=_parent_context(trace_id=trace_id, parent_observation_id=None, existing_trace=True),
+        start_time=start_time,
+        trace_id=None,
+        observation_id=None,
+        attributes=_present(chain((public_entry,), attributes.items())),
+    )
+    return LangfuseObservation(span=span, public=public)
 
 
 @dataclass(frozen=True, slots=True)

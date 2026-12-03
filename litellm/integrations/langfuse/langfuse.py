@@ -19,6 +19,7 @@ from litellm.integrations.langfuse.langfuse_mock_client import (
     create_mock_langfuse_client,
     should_use_langfuse_mock,
 )
+from litellm.integrations.langfuse.tool_calls import ToolExchange, new_tool_exchanges, tool_chain
 from litellm.litellm_core_utils.core_helpers import (
     as_str_mapping,
     filter_exceptions_from_params,
@@ -751,14 +752,22 @@ class LangFuseLogger:
             # Add default langfuse tags
             tags = self.add_default_langfuse_tags(tags=tags, kwargs=kwargs, metadata=metadata)
 
-            call_trace_id: Final = langfuse_trace_id(
-                metadata=clean_metadata,
-                standard_trace_id=standard_logging_object.get("trace_id")
-                if standard_logging_object is not None
-                else None,
-                litellm_trace_id=kwargs.get("litellm_trace_id"),
-                litellm_call_id=litellm_call_id,
-                proxy_server_request=litellm_params.get("proxy_server_request"),
+            caller_chose_trace: Final = (
+                clean_metadata.get("trace_id") is not None or clean_metadata.get("existing_trace_id") is not None
+            )
+            agent_loop: Final = None if caller_chose_trace else tool_chain(kwargs, response_obj)
+            call_trace_id: Final = (
+                f"litellm-tool-chain-{agent_loop.anchor}"
+                if agent_loop is not None
+                else langfuse_trace_id(
+                    metadata=clean_metadata,
+                    standard_trace_id=standard_logging_object.get("trace_id")
+                    if standard_logging_object is not None
+                    else None,
+                    litellm_trace_id=kwargs.get("litellm_trace_id"),
+                    litellm_call_id=litellm_call_id,
+                    proxy_server_request=litellm_params.get("proxy_server_request"),
+                )
             )
             session_id: Final = clean_metadata.pop("session_id", None)
             trace_name = cast(str | None, clean_metadata.pop("trace_name", None))
@@ -982,8 +991,10 @@ class LangFuseLogger:
                 trace_attributes,
             )
 
+            joins_agent_loop: Final = agent_loop is not None and agent_loop.continued
+
             resolved_trace_id: Final = resolve_trace_id(call_trace_id)  # pyright: ignore[reportArgumentType]  # metadata value, str or None at runtime
-            continued_trace: Final = existing_trace_id is not None
+            continued_trace: Final = existing_trace_id is not None or joins_agent_loop
             generation_is_trace_root: Final = not continued_trace and parent_observation_id is None
             trace_public: Final = _trace_public_flag(trace_params.get("public"))
             trace_input: Final = trace_params.get("input")
@@ -997,7 +1008,9 @@ class LangFuseLogger:
                 tags=trace_params.get("tags"),
                 metadata=trace_params.get("metadata"),
                 public=trace_public,
-                input=None if generation_is_trace_root and trace_input == generation_params["input"] else trace_input,
+                input=None
+                if joins_agent_loop or (generation_is_trace_root and trace_input == generation_params["input"])
+                else trace_input,
                 output=None
                 if generation_is_trace_root and trace_output == generation_params["output"]
                 else trace_output,
@@ -1029,6 +1042,16 @@ class LangFuseLogger:
                 attributes=MappingProxyType({**generation_attributes, **trace_level_attributes}),
             )
             try:
+                _log_tool_exchanges(
+                    tracing=self.tracing,
+                    trace_id=resolved_trace_id,
+                    exchanges=new_tool_exchanges(kwargs),
+                    delivered_at=start_time,
+                    public=trace_public,
+                    mask_input=mask_input,
+                    mask_output=mask_output,
+                    masking_function=masking_function,
+                )
                 log_provider_specific_information_as_span(
                     tracing=self.tracing, parent=generation, enrichments=enrichments
                 )
@@ -1231,6 +1254,44 @@ class LangFuseLogger:
 
             verbose_logger.debug("Logged guardrail information as span: %s", span)
             span.end(guardrail_entry.get("end_time", None))
+
+
+def _log_tool_exchanges(
+    *,
+    tracing: "LangfuseTracing",
+    trace_id: str,
+    exchanges: Sequence[ToolExchange],
+    delivered_at: datetime | None,
+    public: bool | None,
+    mask_input: bool,
+    mask_output: bool,
+    masking_function: object,
+) -> None:
+    """Report each tool the caller ran since its last model call, stamped with when its result reached the gateway.
+
+    The gateway cannot see the tool run, so the observation carries the call and its result but no duration.
+    """
+    from litellm.integrations.langfuse.langfuse_sdk import observation_attributes, start_trace_observation
+
+    def masked(value: object) -> object:
+        if not callable(masking_function):
+            return value
+        return LangFuseLogger._apply_masking_function(value, masking_function)  # pyright: ignore[reportPrivateUsage]  # the logger's own masking helper
+
+    for exchange in exchanges:
+        start_trace_observation(
+            tracing=tracing,
+            trace_id=trace_id,
+            name=exchange.call.name or "tool",
+            start_time=delivered_at,
+            public=public,
+            attributes=observation_attributes(
+                observation_type="tool",
+                input="redacted-by-litellm" if mask_input else masked(exchange.call.arguments),
+                output="redacted-by-litellm" if mask_output else masked(exchange.output),
+                metadata=MappingProxyType({"tool_call_id": exchange.call.id}),
+            ),
+        ).end(delivered_at)
 
 
 def _add_prompt_to_generation_params(

@@ -1,0 +1,138 @@
+"""Client-side tool calls, read back out of the conversation an agent resends on every model call.
+
+The gateway never sees a tool run. It sees the model ask for one, and on the next request it sees the answer the
+agent sends back. Chat Completions, Anthropic Messages, and Responses API items are all understood.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final
+
+from litellm.litellm_core_utils.core_helpers import as_str_mapping
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    id: str
+    name: str | None
+    arguments: object
+
+
+@dataclass(frozen=True, slots=True)
+class ToolResult:
+    call_id: str
+    output: object
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExchange:
+    call: ToolCall
+    output: object
+
+
+@dataclass(frozen=True, slots=True)
+class ToolChain:
+    """``anchor`` is the first tool call of the conversation, which every later request of the loop repeats."""
+
+    anchor: str
+    continued: bool
+
+
+def _mappings(value: object) -> tuple[Mapping[str, object], ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
+        return ()
+    return tuple(item for item in (_dumped(entry) for entry in value) if item is not None)
+
+
+def _dumped(value: object) -> Mapping[str, object] | None:
+    model_dump: Final = getattr(value, "model_dump", None)
+    return as_str_mapping(model_dump() if callable(model_dump) else value)
+
+
+def _call(call_id: object, name: object, arguments: object) -> Iterator[ToolCall]:
+    if isinstance(call_id, str) and call_id:
+        yield ToolCall(id=call_id, name=name if isinstance(name, str) else None, arguments=arguments)
+
+
+def _calls_in(item: Mapping[str, object]) -> Iterator[ToolCall]:
+    if item.get("type") == "function_call":
+        yield from _call(item.get("call_id"), item.get("name"), item.get("arguments"))
+    for tool_call in _mappings(item.get("tool_calls")):
+        function = as_str_mapping(tool_call.get("function")) or {}
+        yield from _call(tool_call.get("id"), function.get("name"), function.get("arguments"))
+    for block in _mappings(item.get("content")):
+        if block.get("type") == "tool_use":
+            yield from _call(block.get("id"), block.get("name"), block.get("input"))
+
+
+def _result(call_id: object, output: object) -> Iterator[ToolResult]:
+    if isinstance(call_id, str) and call_id:
+        yield ToolResult(call_id=call_id, output=output)
+
+
+def _results_in(item: Mapping[str, object]) -> Iterator[ToolResult]:
+    if item.get("type") == "function_call_output":
+        yield from _result(item.get("call_id"), item.get("output"))
+    if item.get("role") == "tool":
+        yield from _result(item.get("tool_call_id"), item.get("content"))
+    for block in _mappings(item.get("content")):
+        if block.get("type") == "tool_result":
+            yield from _result(block.get("tool_use_id"), block.get("content"))
+
+
+def _is_model_turn(item: Mapping[str, object]) -> bool:
+    return item.get("role") == "assistant" or item.get("type") == "function_call"
+
+
+def _conversation(kwargs: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
+    return _mappings(kwargs.get("messages")) or _mappings(kwargs.get("input"))
+
+
+def _calls(items: Sequence[Mapping[str, object]]) -> tuple[ToolCall, ...]:
+    return tuple(call for item in items for call in _calls_in(item))  # comprehension-ok: flattening one level
+
+
+def new_tool_exchanges(kwargs: Mapping[str, object]) -> tuple[ToolExchange, ...]:
+    """The tool results this request delivers for the first time, each paired with the call that asked for it.
+
+    Everything before the model's latest turn was already reported by the request that first carried it.
+    """
+    items: Final = _conversation(kwargs)
+    model_turns: Final = tuple(index for index, item in enumerate(items) if _is_model_turn(item))
+    if not model_turns:
+        return ()
+    calls: Final = {call.id: call for call in _calls(items)}
+    fresh: Final = items[model_turns[-1] + 1 :]
+    results: Final = tuple(result for item in fresh for result in _results_in(item))  # comprehension-ok: flattening
+    return tuple(
+        ToolExchange(
+            call=calls.get(result.call_id, ToolCall(id=result.call_id, name=None, arguments=None)),
+            output=result.output,
+        )
+        for result in results
+    )
+
+
+def _response_items(response_obj: object) -> tuple[Mapping[str, object], ...]:
+    response: Final = _dumped(response_obj)
+    if response is None:
+        return ()
+    messages: Final = tuple(
+        message
+        for message in (as_str_mapping(choice.get("message")) for choice in _mappings(response.get("choices")))
+        if message is not None
+    )
+    return (*messages, *_mappings(response.get("output")), response)
+
+
+def tool_chain(kwargs: Mapping[str, object], response_obj: object) -> ToolChain | None:
+    """Which agent loop this model call belongs to, or None when no tool has been called yet."""
+    requested: Final = _calls(_conversation(kwargs))
+    if requested:
+        return ToolChain(anchor=requested[0].id, continued=True)
+    answered: Final = _calls(_response_items(response_obj))
+    if answered:
+        return ToolChain(anchor=answered[0].id, continued=False)
+    return None

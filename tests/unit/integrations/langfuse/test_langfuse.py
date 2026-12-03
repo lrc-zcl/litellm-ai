@@ -64,20 +64,14 @@ def _decode_attribute(value: AnyValue) -> object:
 
 
 def _exported_spans(route: respx.Route) -> tuple[dict[str, object], ...]:
-    exported: Final = tuple(
-        ExportTraceServiceRequest.FromString(call.request.content)
-        for call in route.calls
-    )
+    exported: Final = tuple(ExportTraceServiceRequest.FromString(call.request.content) for call in route.calls)
     return tuple(
         {
             "trace_id": span.trace_id.hex(),
             "span_id": span.span_id.hex(),
             "parent_span_id": span.parent_span_id.hex() or None,
             "name": span.name,
-            "attributes": {
-                attribute.key: _decode_attribute(attribute.value)
-                for attribute in span.attributes
-            },
+            "attributes": {attribute.key: _decode_attribute(attribute.value) for attribute in span.attributes},
         }
         for request in exported
         for resource in request.resource_spans
@@ -91,9 +85,7 @@ def _comparable(span: Mapping[str, object]) -> dict[str, object]:
     return {
         "name": span["name"],
         "parent_span_id": span["parent_span_id"],
-        "attributes": {
-            key: value for key, value in sorted(attributes.items()) if key not in _VOLATILE_ATTRIBUTES
-        },
+        "attributes": {key: value for key, value in sorted(attributes.items()) if key not in _VOLATILE_ATTRIBUTES},
     }
 
 
@@ -146,9 +138,7 @@ async def _flush_langfuse() -> None:
 
 
 @pytest.fixture
-def langfuse_export(
-    monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
-) -> Iterator[tuple[respx.Route, str]]:
+def langfuse_export(monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter) -> Iterator[tuple[respx.Route, str]]:
     trace_id: Final = f"litellm-migration-{uuid4()}"
     route: Final = respx_mock.post(_EXPORT_URL).respond(status_code=200)
     monkeypatch.setenv("LANGFUSE_HOST", "https://langfuse.unit")
@@ -169,9 +159,7 @@ def langfuse_export(
     monkeypatch.setattr(litellm_logging, "_in_memory_loggers", [])
     langfuse_client_init.cache_clear()
     yield route, trace_id
-    logger: Final = litellm_logging.in_memory_dynamic_logger_cache.get_cache(
-        credentials={}, service_name="langfuse"
-    )
+    logger: Final = litellm_logging.in_memory_dynamic_logger_cache.get_cache(credentials={}, service_name="langfuse")
     if isinstance(logger, LangFuseLogger):
         logger.stop()
     client_cache.flush_cache()
@@ -504,3 +492,97 @@ def test_langfuse_chat_usage_keeps_cache_token_reads() -> None:
     converted: Final = _chat_usage({"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12})
     assert isinstance(converted, litellm.Usage)
     assert converted.get("cache_creation_input_tokens") in (None, 0)
+
+
+def _attributes(span: Mapping[str, object]) -> dict[str, object]:
+    return TypeAdapter(dict[str, object]).validate_python(span["attributes"])
+
+
+def _spans_of_type(route: respx.Route, observation_type: str) -> tuple[dict[str, object], ...]:
+    return tuple(
+        span
+        for span in _exported_spans(route)
+        if _attributes(span).get("langfuse.observation.type") == observation_type
+    )
+
+
+def _weather_tool_call() -> dict[str, object]:
+    return {
+        "id": f"call_{uuid4().hex}",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": '{"city": "Paris"}'},
+    }
+
+
+@pytest.mark.asyncio
+async def test_langfuse_agent_loop_lands_in_one_trace_with_the_tool_the_caller_ran(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, _ = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    question: Final = {"role": "user", "content": "Weather in Paris?"}
+    await litellm.acompletion(model="gpt-3.5-turbo", messages=[question], mock_tool_calls=[tool_call])
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[
+            question,
+            {"role": "assistant", "content": None, "tool_calls": [tool_call]},
+            {"role": "tool", "tool_call_id": tool_call["id"], "content": "sunny, 21C"},
+        ],
+        mock_response="It is sunny in Paris.",
+    )
+    await _flush_langfuse()
+
+    spans: Final = _exported_spans(route)
+    generations: Final = _spans_of_type(route, "generation")
+    tools: Final = _spans_of_type(route, "tool")
+    assert len(generations) == 2
+    assert len(tools) == 1
+    assert len({span["trace_id"] for span in spans}) == 1
+
+    roots: Final = tuple(span for span in spans if span["parent_span_id"] is None)
+    assert len(roots) == 1
+    assert _attributes(roots[0])["langfuse.observation.type"] == "generation"
+    follow_up: Final = next(span for span in generations if span["parent_span_id"] is not None)
+    assert "langfuse.trace.input" not in _attributes(follow_up)
+    assert _attributes(follow_up)["langfuse.observation.output"]["content"] == "It is sunny in Paris."
+
+    tool_attributes: Final = _attributes(tools[0])
+    assert tools[0]["name"] == "get_weather"
+    assert tool_attributes["langfuse.observation.input"] == {"city": "Paris"}
+    assert tool_attributes["langfuse.observation.output"] == "sunny, 21C"
+    assert tool_attributes["langfuse.observation.metadata.tool_call_id"] == tool_call["id"]
+
+
+@pytest.mark.asyncio
+async def test_langfuse_separate_agent_loops_get_separate_traces(langfuse_export: tuple[respx.Route, str]) -> None:
+    route, _ = langfuse_export
+    question: Final = {"role": "user", "content": "Weather in Paris?"}
+    await litellm.acompletion(model="gpt-3.5-turbo", messages=[question], mock_tool_calls=[_weather_tool_call()])
+    await litellm.acompletion(model="gpt-3.5-turbo", messages=[question], mock_tool_calls=[_weather_tool_call()])
+    await _flush_langfuse()
+
+    assert len({span["trace_id"] for span in _spans_of_type(route, "generation")}) == 2
+
+
+@pytest.mark.asyncio
+async def test_langfuse_tool_run_joins_the_trace_the_caller_named(langfuse_export: tuple[respx.Route, str]) -> None:
+    route, trace_id = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[
+            {"role": "user", "content": "Weather in Paris?"},
+            {"role": "assistant", "content": None, "tool_calls": [tool_call]},
+            {"role": "tool", "tool_call_id": tool_call["id"], "content": "sunny, 21C"},
+        ],
+        mock_response="It is sunny in Paris.",
+        metadata={"trace_id": trace_id, "mask_output": True},
+    )
+    await _flush_langfuse()
+
+    tools: Final = _spans_of_type(route, "tool")
+    assert len(tools) == 1
+    assert {span["trace_id"] for span in _exported_spans(route)} == {resolve_trace_id(trace_id)}
+    assert _attributes(tools[0])["langfuse.observation.input"] == {"city": "Paris"}
+    assert _attributes(tools[0])["langfuse.observation.output"] == "redacted-by-litellm"
