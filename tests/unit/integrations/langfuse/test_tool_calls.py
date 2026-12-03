@@ -1,6 +1,6 @@
 import pytest
 
-from litellm.integrations.langfuse.tool_calls import ToolCall, ToolChain, ToolExchange, new_tool_exchanges, tool_chain
+from litellm.integrations.langfuse.tool_calls import ToolCall, ToolExchange, new_tool_exchanges, tool_chain
 from litellm.types.utils import EmbeddingResponse, ImageResponse, ModelResponse, RerankResponse, TranscriptionResponse
 
 _CHAT_FIRST_CALL = {
@@ -67,7 +67,6 @@ def test_anthropic_messages_request_pairs_tool_result_blocks_with_tool_use_block
     assert new_tool_exchanges(kwargs) == (
         ToolExchange(call=ToolCall(id="toolu_1", name="get_weather", arguments={"city": "Paris"}), output="sunny"),
     )
-    assert tool_chain(kwargs, None) == ToolChain(anchor="toolu_1", continued=True)
 
 
 def test_responses_api_request_pairs_function_call_outputs_with_function_calls():
@@ -82,7 +81,6 @@ def test_responses_api_request_pairs_function_call_outputs_with_function_calls()
     assert new_tool_exchanges(kwargs) == (
         ToolExchange(call=ToolCall(id="fc_1", name="get_weather", arguments='{"city": "Paris"}'), output="sunny"),
     )
-    assert tool_chain(kwargs, None) == ToolChain(anchor="fc_1", continued=True)
 
 
 def test_tool_result_whose_call_was_trimmed_from_history_is_still_reported():
@@ -139,19 +137,77 @@ def test_first_model_call_of_a_loop_is_anchored_on_the_tool_call_in_its_response
     first = tool_chain(first_request, response)
     second = tool_chain(second_request, ModelResponse(choices=[{"message": {"role": "assistant", "content": "ok"}}]))
 
-    assert first == ToolChain(anchor="call_1", continued=False)
-    assert second == ToolChain(anchor="call_1", continued=True)
+    assert first is not None and second is not None
+    assert (first.continued, second.continued) == (False, True)
+    assert first.anchor == second.anchor
 
 
-def test_anthropic_and_responses_api_replies_anchor_a_loop():
-    request = {"messages": [{"role": "user", "content": "weather?"}]}
-    anthropic_reply = {"content": [{"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}]}
-    responses_reply = {
-        "output": [{"type": "function_call", "call_id": "fc_1", "name": "get_weather", "arguments": "{}"}]
+def test_anthropic_loop_keeps_its_anchor_when_the_reply_is_resent_as_history():
+    question = {
+        "role": "user",
+        "content": [{"type": "text", "text": "weather?", "cache_control": {"type": "ephemeral"}}],
+    }
+    tool_use = {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {}}
+    follow_up = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "weather?"}]},
+            {"role": "assistant", "content": [tool_use]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "sunny"}]},
+        ]
     }
 
-    assert tool_chain(request, anthropic_reply) == ToolChain(anchor="toolu_1", continued=False)
-    assert tool_chain(request, responses_reply) == ToolChain(anchor="fc_1", continued=False)
+    first = tool_chain({"messages": [question]}, {"content": [tool_use]})
+    second = tool_chain(follow_up, {"content": [{"type": "text", "text": "sunny"}]})
+
+    assert first is not None and second is not None
+    assert (first.continued, second.continued) == (False, True)
+    assert first.anchor == second.anchor
+
+
+def test_responses_api_loop_keeps_its_anchor_when_a_string_prompt_is_resent_as_a_message():
+    function_call = {"type": "function_call", "call_id": "fc_1", "name": "get_weather", "arguments": "{}"}
+    follow_up = {
+        "input": [
+            {"role": "user", "content": [{"type": "input_text", "text": "weather?"}]},
+            function_call,
+            {"type": "function_call_output", "call_id": "fc_1", "output": "sunny"},
+        ]
+    }
+
+    first = tool_chain({"input": "weather?"}, {"output": [function_call]})
+    second = tool_chain(follow_up, {"output": []})
+
+    assert first is not None and second is not None
+    assert (first.continued, second.continued) == (False, True)
+    assert first.anchor == second.anchor
+
+
+def _loop_request(question: str, call_id: str) -> dict[str, object]:
+    call = {"id": call_id, "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}
+    return {
+        "messages": [
+            {"role": "system", "content": "You are a helpful agent."},
+            {"role": "user", "content": question},
+            {"role": "assistant", "content": None, "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": call_id, "content": "sunny"},
+        ]
+    }
+
+
+def test_conversations_that_share_a_reused_tool_call_id_are_different_loops():
+    paris = tool_chain(_loop_request("Weather in Paris?", "call_0"), None)
+    tokyo = tool_chain(_loop_request("Weather in Tokyo?", "call_0"), None)
+
+    assert paris is not None and tokyo is not None
+    assert paris.anchor != tokyo.anchor
+
+
+def test_the_same_question_asked_in_two_loops_is_told_apart_by_its_tool_call():
+    first = tool_chain(_loop_request("Weather in Paris?", "call_a"), None)
+    second = tool_chain(_loop_request("Weather in Paris?", "call_b"), None)
+
+    assert first is not None and second is not None
+    assert first.anchor != second.anchor
 
 
 def test_conversation_without_tools_belongs_to_no_loop():

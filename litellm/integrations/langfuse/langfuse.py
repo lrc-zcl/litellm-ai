@@ -118,6 +118,14 @@ def _is_session_header_trace(trace_id: object, session_id: object, proxy_server_
     )
 
 
+def _sent_trace_id_header(proxy_server_request: object) -> bool:
+    request: Final = _object_mapping(proxy_server_request)
+    headers: Final = _object_mapping(request.get("headers")) if request is not None else None
+    if headers is None:
+        return False
+    return any(isinstance(key, str) and key.lower() == "x-litellm-trace-id" for key, _ in _widened_items(headers))
+
+
 def langfuse_trace_metadata(metadata: object, proxy_server_request: object) -> Mapping[str, object]:
     entries: Final = _object_mapping(metadata) or _NO_METADATA
     request: Final = _object_mapping(proxy_server_request)
@@ -753,11 +761,13 @@ class LangFuseLogger:
             tags = self.add_default_langfuse_tags(tags=tags, kwargs=kwargs, metadata=metadata)
 
             caller_chose_trace: Final = (
-                clean_metadata.get("trace_id") is not None or clean_metadata.get("existing_trace_id") is not None
+                clean_metadata.get("trace_id") is not None
+                or clean_metadata.get("existing_trace_id") is not None
+                or _sent_trace_id_header(litellm_params.get("proxy_server_request"))
             )
             agent_loop: Final = None if caller_chose_trace else tool_chain(kwargs, response_obj)
             call_trace_id: Final = (
-                f"litellm-tool-chain-{agent_loop.anchor}"
+                f"litellm-tool-chain-{allowlisted_metadata.get('user_api_key_hash')}-{agent_loop.anchor}"
                 if agent_loop is not None
                 else langfuse_trace_id(
                     metadata=clean_metadata,
@@ -1271,7 +1281,11 @@ def _log_tool_exchanges(
 
     The gateway cannot see the tool run, so the observation carries the call and its result but no duration.
     """
-    from litellm.integrations.langfuse.langfuse_sdk import observation_attributes, start_trace_observation
+    from litellm.integrations.langfuse.langfuse_sdk import (
+        observation_attributes,
+        resolve_observation_id,
+        start_trace_observation,
+    )
 
     def masked(value: object) -> object:
         if not callable(masking_function):
@@ -1282,6 +1296,7 @@ def _log_tool_exchanges(
         start_trace_observation(
             tracing=tracing,
             trace_id=trace_id,
+            observation_id=resolve_observation_id(f"{trace_id}:{exchange.call.id}"),
             name=exchange.call.name or "tool",
             start_time=delivered_at,
             public=public,

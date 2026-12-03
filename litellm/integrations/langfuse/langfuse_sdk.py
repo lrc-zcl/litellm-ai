@@ -430,6 +430,7 @@ def start_trace_observation(
     *,
     tracing: LangfuseTracing,
     trace_id: str,
+    observation_id: str | None,
     name: str,
     start_time: datetime | float | None,
     public: bool | None,
@@ -437,7 +438,8 @@ def start_trace_observation(
 ) -> LangfuseObservation:
     """Create an observation that joins a trace beside its generations, such as a tool the caller ran between them.
 
-    It hangs the way a continuation does, so it never claims the trace's name or I/O.
+    It hangs the way a continuation does, so it never claims the trace's name or I/O. Reporting the same
+    ``observation_id`` again replaces the observation on the server instead of adding a second one.
     """
     public_entry: Final[tuple[str, bool | None]] = (LangfuseOtelSpanAttributes.TRACE_PUBLIC, public)
     span: Final = _start_span(
@@ -446,7 +448,7 @@ def start_trace_observation(
         context=_parent_context(trace_id=trace_id, parent_observation_id=None, existing_trace=True),
         start_time=start_time,
         trace_id=None,
-        observation_id=None,
+        observation_id=observation_id,
         attributes=_present(chain((public_entry,), attributes.items())),
     )
     return LangfuseObservation(span=span, public=public)

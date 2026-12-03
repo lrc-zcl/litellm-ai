@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from hashlib import sha256
 from typing import Final
 
 from litellm.litellm_core_utils.core_helpers import as_str_mapping
@@ -34,7 +35,8 @@ class ToolExchange:
 
 @dataclass(frozen=True, slots=True)
 class ToolChain:
-    """``anchor`` is the first tool call of the conversation, which every later request of the loop repeats."""
+    """``anchor`` names the loop. Every request of the loop repeats how the conversation opened and its first tool
+    call, and two conversations rarely share both, even on a provider that reuses ids such as ``call_0``."""
 
     anchor: str
     continued: bool
@@ -93,7 +95,24 @@ def _is_model_turn(item: Mapping[str, object]) -> bool:
 
 
 def _conversation(kwargs: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
-    return _mappings(kwargs.get("messages")) or _mappings(kwargs.get("input"))
+    prompt: Final = kwargs.get("input")
+    if isinstance(prompt, str):
+        return ({"role": "user", "content": prompt},)
+    return _mappings(kwargs.get("messages")) or _mappings(prompt)
+
+
+def _text(item: Mapping[str, object]) -> str:
+    content: Final = item.get("content")
+    if isinstance(content, str):
+        return content
+    return "".join(text for text in (block.get("text") for block in _mappings(content)) if isinstance(text, str))
+
+
+def _anchor(items: Sequence[Mapping[str, object]], first_call: ToolCall) -> str:
+    model_turns: Final = tuple(index for index, item in enumerate(items) if _is_model_turn(item))
+    opening: Final = items[: model_turns[0]] if model_turns else items
+    lines: Final = (*(f"{item.get('role')}:{_text(item)}" for item in opening), first_call.id)
+    return sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 def _calls(items: Sequence[Mapping[str, object]]) -> tuple[ToolCall, ...]:
@@ -138,10 +157,11 @@ def _response_items(response_obj: object) -> tuple[Mapping[str, object], ...]:
 
 def tool_chain(kwargs: Mapping[str, object], response_obj: object) -> ToolChain | None:
     """Which agent loop this model call belongs to, or None when no tool has been called yet."""
-    requested: Final = _calls(_conversation(kwargs))
+    items: Final = _conversation(kwargs)
+    requested: Final = _calls(items)
     if requested:
-        return ToolChain(anchor=requested[0].id, continued=True)
+        return ToolChain(anchor=_anchor(items, requested[0]), continued=True)
     answered: Final = _calls(_response_items(response_obj))
     if answered:
-        return ToolChain(anchor=answered[0].id, continued=False)
+        return ToolChain(anchor=_anchor(items, answered[0]), continued=False)
     return None

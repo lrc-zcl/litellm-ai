@@ -586,3 +586,62 @@ async def test_langfuse_tool_run_joins_the_trace_the_caller_named(langfuse_expor
     assert {span["trace_id"] for span in _exported_spans(route)} == {resolve_trace_id(trace_id)}
     assert _attributes(tools[0])["langfuse.observation.input"] == {"city": "Paris"}
     assert _attributes(tools[0])["langfuse.observation.output"] == "redacted-by-litellm"
+
+
+def _loop_follow_up(question: str, tool_call: Mapping[str, object]) -> list[dict[str, object]]:
+    return [
+        {"role": "user", "content": question},
+        {"role": "assistant", "content": None, "tool_calls": [tool_call]},
+        {"role": "tool", "tool_call_id": tool_call["id"], "content": "sunny, 21C"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_langfuse_retried_request_reports_its_tool_run_under_one_observation_id(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, _ = langfuse_export
+    messages: Final = _loop_follow_up("Weather in Paris?", _weather_tool_call())
+    await litellm.acompletion(model="gpt-3.5-turbo", messages=messages, mock_response="It is sunny.")
+    await litellm.acompletion(model="gpt-3.5-turbo", messages=messages, mock_response="It is sunny.")
+    await _flush_langfuse()
+
+    tools: Final = _spans_of_type(route, "tool")
+    assert len(tools) == 2
+    assert len({(span["trace_id"], span["span_id"]) for span in tools}) == 1
+
+
+@pytest.mark.asyncio
+async def test_langfuse_conversations_sharing_a_reused_tool_call_id_get_separate_traces(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, _ = langfuse_export
+    reused: Final = {**_weather_tool_call(), "id": "call_0"}
+    await litellm.acompletion(
+        model="gpt-3.5-turbo", messages=_loop_follow_up("Weather in Paris?", reused), mock_response="It is sunny."
+    )
+    await litellm.acompletion(
+        model="gpt-3.5-turbo", messages=_loop_follow_up("Weather in Tokyo?", reused), mock_response="It is sunny."
+    )
+    await _flush_langfuse()
+
+    assert len({span["trace_id"] for span in _spans_of_type(route, "generation")}) == 2
+    assert len({span["trace_id"] for span in _spans_of_type(route, "tool")}) == 2
+
+
+@pytest.mark.asyncio
+async def test_langfuse_trace_id_header_keeps_an_agent_loop_in_the_trace_the_caller_named(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=_loop_follow_up("Weather in Paris?", _weather_tool_call()),
+        mock_response="It is sunny.",
+        litellm_trace_id=trace_id,
+        proxy_server_request={"headers": {"X-LiteLLM-Trace-Id": trace_id}},
+    )
+    await _flush_langfuse()
+
+    assert {span["trace_id"] for span in _exported_spans(route)} == {resolve_trace_id(trace_id)}
+    assert len(_spans_of_type(route, "tool")) == 1
