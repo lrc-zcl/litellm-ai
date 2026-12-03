@@ -1,7 +1,7 @@
 import pytest
 
 from litellm.integrations.langfuse.tool_calls import ToolCall, ToolChain, ToolExchange, new_tool_exchanges, tool_chain
-from litellm.types.utils import ModelResponse
+from litellm.types.utils import EmbeddingResponse, ImageResponse, ModelResponse, RerankResponse, TranscriptionResponse
 
 _CHAT_FIRST_CALL = {
     "role": "assistant",
@@ -160,3 +160,57 @@ def test_conversation_without_tools_belongs_to_no_loop():
 
     assert tool_chain(request, reply) is None
     assert tool_chain(request, None) is None
+
+
+def test_responses_api_custom_tool_calls_are_paired_with_their_outputs():
+    kwargs = {
+        "input": [
+            {"role": "user", "content": "run it"},
+            {"type": "custom_tool_call", "call_id": "ctc_1", "name": "shell", "input": "ls"},
+            {"type": "custom_tool_call_output", "call_id": "ctc_1", "output": "a.txt"},
+        ]
+    }
+
+    assert new_tool_exchanges(kwargs) == (
+        ToolExchange(call=ToolCall(id="ctc_1", name="shell", arguments="ls"), output="a.txt"),
+    )
+
+
+@pytest.mark.parametrize(
+    "kwargs, response",
+    [
+        ({"input": ["first text", "second text"]}, EmbeddingResponse(data=[{"embedding": [0.1, 0.2], "index": 0}])),
+        ({"input": "one text"}, EmbeddingResponse(data=[{"embedding": [0.1, 0.2], "index": 0}])),
+        ({"input": [[1, 2, 3]]}, EmbeddingResponse(data=[{"embedding": [0.1, 0.2], "index": 0}])),
+        ({"query": "q", "documents": ["a", "b"]}, RerankResponse(results=[{"index": 0, "relevance_score": 0.9}])),
+        ({"file": b"audio"}, TranscriptionResponse(text="hello")),
+        ({"prompt": "a cat"}, ImageResponse(data=[{"b64_json": "aGk="}])),
+        ({"input": "read this aloud"}, b"audio-bytes"),
+    ],
+)
+def test_calls_that_cannot_use_tools_report_nothing_and_join_no_loop(kwargs: dict[str, object], response: object):
+    assert new_tool_exchanges(kwargs) == ()
+    assert tool_chain(kwargs, response) is None
+
+
+def test_image_content_in_a_chat_request_does_not_hide_the_tool_result():
+    kwargs = {
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "what is this?"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,aGk="}},
+                ],
+            },
+            _CHAT_SECOND_CALL,
+            {"role": "tool", "tool_call_id": "call_3", "content": [{"type": "text", "text": "a cat"}]},
+        ]
+    }
+
+    assert new_tool_exchanges(kwargs) == (
+        ToolExchange(
+            call=ToolCall(id="call_3", name="search", arguments='{"q": "x"}'),
+            output=[{"type": "text", "text": "a cat"}],
+        ),
+    )

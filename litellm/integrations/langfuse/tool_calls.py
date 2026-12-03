@@ -40,6 +40,10 @@ class ToolChain:
     continued: bool
 
 
+_RESPONSES_CALL_ITEMS: Final = ("function_call", "custom_tool_call")
+_RESPONSES_OUTPUT_ITEMS: Final = ("function_call_output", "custom_tool_call_output")
+
+
 def _mappings(value: object) -> tuple[Mapping[str, object], ...]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes)):
         return ()
@@ -59,6 +63,8 @@ def _call(call_id: object, name: object, arguments: object) -> Iterator[ToolCall
 def _calls_in(item: Mapping[str, object]) -> Iterator[ToolCall]:
     if item.get("type") == "function_call":
         yield from _call(item.get("call_id"), item.get("name"), item.get("arguments"))
+    if item.get("type") == "custom_tool_call":
+        yield from _call(item.get("call_id"), item.get("name"), item.get("input"))
     for tool_call in _mappings(item.get("tool_calls")):
         function = as_str_mapping(tool_call.get("function")) or {}
         yield from _call(tool_call.get("id"), function.get("name"), function.get("arguments"))
@@ -73,7 +79,7 @@ def _result(call_id: object, output: object) -> Iterator[ToolResult]:
 
 
 def _results_in(item: Mapping[str, object]) -> Iterator[ToolResult]:
-    if item.get("type") == "function_call_output":
+    if item.get("type") in _RESPONSES_OUTPUT_ITEMS:
         yield from _result(item.get("call_id"), item.get("output"))
     if item.get("role") == "tool":
         yield from _result(item.get("tool_call_id"), item.get("content"))
@@ -83,7 +89,7 @@ def _results_in(item: Mapping[str, object]) -> Iterator[ToolResult]:
 
 
 def _is_model_turn(item: Mapping[str, object]) -> bool:
-    return item.get("role") == "assistant" or item.get("type") == "function_call"
+    return item.get("role") == "assistant" or item.get("type") in _RESPONSES_CALL_ITEMS
 
 
 def _conversation(kwargs: Mapping[str, object]) -> tuple[Mapping[str, object], ...]:
@@ -115,16 +121,19 @@ def new_tool_exchanges(kwargs: Mapping[str, object]) -> tuple[ToolExchange, ...]
     )
 
 
+def _field(source: object, key: str) -> object:
+    mapping: Final = as_str_mapping(source)
+    return mapping.get(key) if mapping is not None else getattr(source, key, None)
+
+
 def _response_items(response_obj: object) -> tuple[Mapping[str, object], ...]:
-    response: Final = _dumped(response_obj)
-    if response is None:
-        return ()
+    """Only the parts of a reply that can hold a tool call, so an embedding or image payload is never copied."""
     messages: Final = tuple(
         message
-        for message in (as_str_mapping(choice.get("message")) for choice in _mappings(response.get("choices")))
+        for message in (as_str_mapping(choice.get("message")) for choice in _mappings(_field(response_obj, "choices")))
         if message is not None
     )
-    return (*messages, *_mappings(response.get("output")), response)
+    return (*messages, *_mappings(_field(response_obj, "output")), {"content": _field(response_obj, "content")})
 
 
 def tool_chain(kwargs: Mapping[str, object], response_obj: object) -> ToolChain | None:
