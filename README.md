@@ -11,12 +11,14 @@
 
 | 服务 | 容器数 | 每个容器的 worker | 每个容器的 CPU 上限 | 每个容器的内存上限 | 在 `.env` 里对应的变量 |
 |---|---|---|---|---|---|
-| litellm | 2 | 2 | 3 核 | 3G | `LITELLM_WORKERS`、`LITELLM_CPUS`、`LITELLM_MEMORY` |
+| litellm | 2 | 2 | 3 核 | 4500M | `LITELLM_WORKERS`、`LITELLM_CPUS`、`LITELLM_MEMORY` |
 | postgres | 1 | 不适用 | 2 核 | 2G | `POSTGRES_CPUS`、`POSTGRES_MEMORY` |
 | redis | 1 | 不适用 | 1 核 | 1G | `REDIS_CPUS`、`REDIS_MEMORY`、`REDIS_MAXMEMORY` |
 | nginx | 1 | 自动 | 不限 | 不限 | 无 |
 
-合计 4 个网关 worker 进程，内存上限加起来 9G，按 8 核 15G 的机器配的。这些数字是上限，不是预留。容器超过内存上限会被杀掉并自动重启。
+合计 4 个网关 worker 进程，内存上限加起来 12G，按 8 核 15G 的机器配的。这些数字是上限，不是预留。
+
+每个 litellm 实例里有 1 个主进程加上每个 worker 1 个进程，实测每个进程空闲时大约占 1.1G。所以 `LITELLM_MEMORY` 要大于 `(LITELLM_WORKERS + 1) × 1.1G`，并且留出余量。设小了内核会反复杀掉 worker，表现就是 502。
 
 实例数固定是 2 个。要加第三个，需要在 `docker-compose.yml` 里加一个服务，并在 `nginx.conf` 的 `upstream` 里加一行。
 
@@ -200,6 +202,14 @@ docker compose logs -f litellm-1
    ```bash
    docker compose logs --tail 100 litellm-1
    ```
+
+   如果状态看起来正常但是时好时坏，检查是不是内存不够。
+
+   ```bash
+   docker inspect -f '{{.Name}} OOMKilled={{.State.OOMKilled}} 重启次数={{.RestartCount}}' litellm-1 litellm-2
+   ```
+
+   出现 `OOMKilled=true` 就把 `.env` 里的 `LITELLM_MEMORY` 调大，然后执行 `docker compose up -d`。
 
    接管旧数据库时最常见的原因是 `.env` 里的 `POSTGRES_PASSWORD` 和旧部署的不一样，日志里会出现 `password authentication failed`。
 
