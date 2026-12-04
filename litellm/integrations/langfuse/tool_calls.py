@@ -49,7 +49,34 @@ class ToolChain:
 
 
 _WRAPPED_CONTEXT: Final = re.compile(r"<([A-Za-z_][\w.-]*)>.*</\1>", re.DOTALL)
-_ERROR_PREFIXES: Final = ("Error:", "[ERROR]")
+_ERROR_PREFIXES: Final = (
+    "error:",
+    "error executing",
+    "error invoking",
+    "error calling",
+    "error running",
+    "error while",
+    "error occurred",
+    "tool input validation error",
+    "command failed",
+    "[error]",
+    "exception:",
+    "traceback (most recent call last)",
+    "an error occurred",
+    "tool execution failed",
+    "tool error",
+    "failed to ",
+    "failed:",
+    "failure:",
+    "错误:",
+    "错误：",
+    "失败:",
+    "失败：",
+)
+_EXCEPTION_NAME: Final = re.compile(r"[A-Za-z_][\w.]*(?:Error|Exception)\s*[:(]")
+_FALSE_MEANS_FAILED: Final = ("success", "ok", "succeeded")
+_TRUE_MEANS_FAILED: Final = ("isError", "is_error", "failed")
+_FAILED_STATUSES: Final = frozenset({"error", "failed", "failure"})
 _MAX_FAILURE_CHARS: Final = 500
 _RESPONSES_CALL_ITEMS: Final = ("function_call", "custom_tool_call")
 _RESPONSES_OUTPUT_ITEMS: Final = ("function_call_output", "custom_tool_call_output")
@@ -114,24 +141,40 @@ def _json(text: object) -> object:
         return None
 
 
-def _says_unsuccessful(text: str) -> bool:
-    """A JSON result, possibly encoded as a string once more, whose ``success`` field is false."""
+def _is_failure_payload(payload: Mapping[str, object]) -> bool:
+    """The fields tools and protocols use to say a call failed, whatever framework wrapped the tool."""
+    status: Final = payload.get("status")
+    error: Final = payload.get("error")
+    return (
+        any(payload.get(key) is False for key in _FALSE_MEANS_FAILED)
+        or any(payload.get(key) is True for key in _TRUE_MEANS_FAILED)
+        or (isinstance(status, str) and status.lower() in _FAILED_STATUSES)
+        or bool(error)
+    )
+
+
+def _says_failed(text: str) -> bool:
+    """A JSON object result, possibly encoded as a string once more, that reports a failure."""
     decoded: Final = _json(text)
     payload: Final = as_str_mapping(_json(decoded) if isinstance(decoded, str) else decoded)
-    return payload is not None and payload.get("success") is False
+    return payload is not None and _is_failure_payload(payload)
+
+
+def _opens_as_error(text: str) -> bool:
+    return text.lower().startswith(_ERROR_PREFIXES) or _EXCEPTION_NAME.match(text) is not None
 
 
 def tool_failure(result: ToolResult) -> str | None:
-    """What a failed tool reported, read from the ways a caller can say so.
+    """What a failed tool reported, or None when its result does not read as a failure.
 
-    Anthropic's ``is_error`` flag, a JSON result with ``"success": false``, and any text part that opens with
-    ``Error:`` or ``[ERROR]``. The last two are AgentScope's own rules: ``ToolResultBlock.error`` writes every
-    exception, timeout and MCP error as ``Error: <message>``, and its agent reads ``[ERROR]`` as a failed result.
+    Chat Completions and the Responses API have no field for a failed tool, so every framework writes the failure
+    into the result text. Three signals are read: Anthropic's ``is_error`` flag, which LangChain also sets on that
+    API, a JSON object that reports failure through a common field, and a text part that opens the way AgentScope
+    and LangGraph word an error or with the name of an exception class.
     """
     texts: Final = tuple(text.strip() for text in _output_texts(result.output))
     whole: Final = "".join(texts)
-    opens_as_error: Final = any(text.startswith(_ERROR_PREFIXES) for text in texts)
-    if result.flagged_as_error or opens_as_error or _says_unsuccessful(whole):
+    if result.flagged_as_error or any(_opens_as_error(text) for text in texts) or _says_failed(whole):
         return whole[:_MAX_FAILURE_CHARS] or "The tool reported an error"
     return None
 

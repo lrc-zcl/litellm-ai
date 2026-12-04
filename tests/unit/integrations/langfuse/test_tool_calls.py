@@ -403,6 +403,12 @@ def test_user_question_is_what_the_user_last_said_without_wrapped_context(
         (ToolResult(call_id="c", output="Error: " + "x" * 600), "Error: " + "x" * 493),
         (ToolResult(call_id="c", output="sunny, 21C"), None),
         (ToolResult(call_id="c", output="No errors found in the log. Error: appears mid text"), None),
+        (ToolResult(call_id="c", output="Errors: 0, warnings: 2"), None),
+        (ToolResult(call_id="c", output='{"error": null, "rows": 3}'), None),
+        (ToolResult(call_id="c", output='{"error": "", "status": "ok"}'), None),
+        (ToolResult(call_id="c", output='{"status": "completed", "failed": false}'), None),
+        (ToolResult(call_id="c", output="ErrorBoundary: a React component that catches errors"), None),
+        (ToolResult(call_id="c", output="Exceptional weather today"), None),
         (ToolResult(call_id="c", output='{"success": true, "error": null}'), None),
         (ToolResult(call_id="c", output='{"success": "false"}'), None),
         (ToolResult(call_id="c", output="[1, 2, 3]"), None),
@@ -420,6 +426,12 @@ def test_user_question_is_what_the_user_last_said_without_wrapped_context(
         "long error is cut",
         "ordinary result",
         "the word error later in the text",
+        "a count of errors is not an error message",
+        "json with a null error",
+        "json with an empty error",
+        "json that reports completion",
+        "a name that only starts with the word error",
+        "a word that only starts like exception",
         "json success true",
         "success as a string is not a failure",
         "json that is not an object",
@@ -459,3 +471,41 @@ def test_new_tool_exchanges_carry_the_anthropic_error_flag_only_for_the_flagged_
     failures = {exchange.call.id: exchange.failure for exchange in new_tool_exchanges(kwargs)}
 
     assert failures == {"toolu_1": "upstream timed out", "toolu_2": None}
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Error: ValueError('city is required')\n Please fix your mistakes.",
+        "Error: get_wether is not a valid tool, try one of [get_weather].",
+        "Error executing tool 'get_weather' with kwargs {'city': 1} with error:\n boom\n Please fix the error and try again.",
+        "Error invoking tool 'get_weather' with kwargs {} with error:\n city: Field required\n Please fix the error and try again.",
+        "Tool input validation error",
+        "Error: Tool not found: get_wether",
+        "Error: Tool execution failed: Tool execution timeout after PT30S",
+        "[ERROR] sandbox is not ready",
+        "ToolNotFoundError: The tool named 'get_wether' doesn't exist.",
+        "ValidationError: Structured output does not match the schema",
+        "Error occurred when calling MCP tool: connection closed",
+        "Command failed: ls /nope\nError: No such file or directory",
+        "java.lang.IllegalStateException: session closed",
+        "ERROR: quota exceeded",
+        "error: quota exceeded",
+        "Error executing tool get_weather: boom",
+        "Exception: connection reset",
+        "Traceback (most recent call last):\n  File ...",
+        "An error occurred while running the tool. Please try again. Error: boom",
+        "Tool execution failed: timeout",
+        "Failed to fetch https://example.com",
+        "错误：用户不存在",
+        '{"ok": false}',
+        '{"isError": true, "content": []}',
+        '{"is_error": true}',
+        '{"status": "Error", "detail": "boom"}',
+        '{"error": "user not found"}',
+        '{"error": {"code": -32000, "message": "boom"}}',
+        '{"error": true}',
+    ],
+)
+def test_tool_failure_reads_the_openings_and_fields_any_framework_uses(output: str):
+    assert tool_failure(ToolResult(call_id="c", output=output)) == output
