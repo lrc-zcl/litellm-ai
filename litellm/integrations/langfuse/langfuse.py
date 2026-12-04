@@ -25,6 +25,7 @@ from litellm.integrations.langfuse.tool_calls import (
     handed_out_tool_calls,
     new_tool_exchanges,
     tool_chain,
+    user_question,
 )
 from litellm.integrations.langfuse.tool_timing import first_seen_at, remember_handed_out, shared_store, tool_window
 from litellm.litellm_core_utils.core_helpers import (
@@ -809,6 +810,14 @@ class LangFuseLogger:
                 if masking_function is not None and callable(masking_function)
                 else input
             )
+            asked: Final = user_question(kwargs)
+            masked_trace_input: Final[object] = (
+                masked_input
+                if asked is None
+                else self._apply_masking_function(asked, masking_function)
+                if masking_function is not None and callable(masking_function)
+                else asked
+            )
             masked_output: Final[object] = (
                 self._apply_masking_function(output, masking_function)
                 if masking_function is not None and callable(masking_function)
@@ -847,7 +856,7 @@ class LangFuseLogger:
                     "id": call_trace_id,
                     "name": trace_name,
                     "session_id": session_id,
-                    "input": masked_input if not mask_input else "redacted-by-litellm",
+                    "input": masked_trace_input if not mask_input else "redacted-by-litellm",
                     "version": clean_metadata.pop(
                         "trace_version", clean_metadata.get("version", None)
                     ),  # If provided just version, it will applied to the trace as well, if applied a trace version it will take precedence

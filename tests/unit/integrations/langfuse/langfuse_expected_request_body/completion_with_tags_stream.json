@@ -38,6 +38,7 @@
         "langfuse.trace.tags": [
             "test_tag_stream",
             "test_tag_2_stream"
-        ]
+        ],
+        "langfuse.trace.input": "Hello!"
     }
 }

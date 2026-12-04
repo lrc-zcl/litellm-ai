@@ -37,6 +37,7 @@
         "langfuse.trace.tags": [
             "test_tag",
             "test_tag_2"
-        ]
+        ],
+        "langfuse.trace.input": "Hello!"
     }
 }

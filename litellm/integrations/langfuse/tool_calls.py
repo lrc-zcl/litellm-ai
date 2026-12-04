@@ -6,6 +6,7 @@ agent sends back. Chat Completions, Anthropic Messages, and Responses API items 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
@@ -42,6 +43,7 @@ class ToolChain:
     continued: bool
 
 
+_WRAPPED_CONTEXT: Final = re.compile(r"<([A-Za-z_][\w.-]*)>.*</\1>", re.DOTALL)
 _RESPONSES_CALL_ITEMS: Final = ("function_call", "custom_tool_call")
 _RESPONSES_OUTPUT_ITEMS: Final = ("function_call_output", "custom_tool_call_output")
 
@@ -106,6 +108,32 @@ def _text(item: Mapping[str, object]) -> str:
     if isinstance(content, str):
         return content
     return "".join(text for text in (block.get("text") for block in _mappings(content)) if isinstance(text, str))
+
+
+def _is_context_block(text: str) -> bool:
+    """A part that is nothing but one XML-like element, the way callers wrap context they add around the question."""
+    return _WRAPPED_CONTEXT.fullmatch(text.strip()) is not None
+
+
+def _own_words(item: Mapping[str, object]) -> str | None:
+    content: Final = item.get("content")
+    if isinstance(content, str):
+        return content.strip() or None
+    texts: Final = tuple(
+        text.strip() for text in (block.get("text") for block in _mappings(content)) if isinstance(text, str)
+    )
+    spoken: Final = tuple(text for text in texts if text and not _is_context_block(text))
+    return "\n\n".join(spoken or tuple(text for text in texts if text)) or None
+
+
+def user_question(kwargs: Mapping[str, object]) -> str | None:
+    """What the user last said in this request, without the context blocks the caller wrapped around it."""
+    said: Final = tuple(
+        words
+        for words in (_own_words(item) for item in _conversation(kwargs) if item.get("role") == "user")
+        if words is not None
+    )
+    return said[-1] if said else None
 
 
 def _anchor(items: Sequence[Mapping[str, object]], first_call: ToolCall) -> str:

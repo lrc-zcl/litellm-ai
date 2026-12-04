@@ -1,6 +1,12 @@
 import pytest
 
-from litellm.integrations.langfuse.tool_calls import ToolCall, ToolExchange, new_tool_exchanges, tool_chain
+from litellm.integrations.langfuse.tool_calls import (
+    ToolCall,
+    ToolExchange,
+    new_tool_exchanges,
+    tool_chain,
+    user_question,
+)
 from litellm.types.utils import EmbeddingResponse, ImageResponse, ModelResponse, RerankResponse, TranscriptionResponse
 
 _CHAT_FIRST_CALL = {
@@ -270,3 +276,68 @@ def test_image_content_in_a_chat_request_does_not_hide_the_tool_result():
             output=[{"type": "text", "text": "a cat"}],
         ),
     )
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        ({"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": " Hi "}]}, "Hi"),
+        (
+            {
+                "messages": [
+                    {"role": "user", "content": "First question"},
+                    {"role": "assistant", "content": "First answer"},
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "<turn_context>\ndate: today\n</turn_context>"},
+                            {"type": "text", "text": "Weather in Paris?"},
+                            {"type": "text", "text": "[addendum] reply in English"},
+                        ],
+                    },
+                    {"role": "assistant", "content": None, "tool_calls": [{"id": "call_1", "function": {"name": "w"}}]},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "sunny"},
+                ]
+            },
+            "Weather in Paris?\n\n[addendum] reply in English",
+        ),
+        (
+            {
+                "messages": [
+                    {"role": "user", "content": "Weather in Paris?"},
+                    {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "w", "input": {}}]},
+                    {
+                        "role": "user",
+                        "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "sunny"}],
+                    },
+                ]
+            },
+            "Weather in Paris?",
+        ),
+        (
+            {"messages": [{"role": "user", "content": [{"type": "text", "text": "<ctx>only context</ctx>"}]}]},
+            "<ctx>only context</ctx>",
+        ),
+        ({"input": "Weather in Paris?"}, "Weather in Paris?"),
+        (
+            {"input": [{"role": "user", "content": [{"type": "input_text", "text": "Weather in Paris?"}]}]},
+            "Weather in Paris?",
+        ),
+        ({"input": ["text to embed"]}, None),
+        ({"messages": [{"role": "system", "content": "Be brief."}]}, None),
+    ],
+    ids=[
+        "plain text",
+        "context blocks around the question, with a tool loop after it",
+        "anthropic tool result is not the question",
+        "a message that is only a context block is kept",
+        "responses api string",
+        "responses api parts",
+        "embedding input",
+        "no user message",
+    ],
+)
+def test_user_question_is_what_the_user_last_said_without_wrapped_context(
+    kwargs: dict[str, object], expected: str | None
+):
+    assert user_question(kwargs) == expected

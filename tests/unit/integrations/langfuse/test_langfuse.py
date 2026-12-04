@@ -694,7 +694,7 @@ async def test_langfuse_each_agent_of_a_trace_gets_one_node_holding_its_model_ca
 
     generations: Final = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
     trace_inputs: Final = tuple(_attributes(span).get("langfuse.trace.input") for span in generations)
-    assert trace_inputs[0]["messages"][-1]["content"] == question
+    assert trace_inputs[0] == question
     assert trace_inputs[1:] == (None, None)
 
     children: Final = (*generations, *_spans_of_type(route, "tool"))

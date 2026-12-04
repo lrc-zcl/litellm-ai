@@ -220,6 +220,7 @@ docker compose logs -f litellm-1
 - 工具跟踪支持 Chat Completions、Anthropic Messages 和 Responses API 三种请求格式。
 - 请求头带 `x-litellm-agent-id` 时，trace 里会多一个 `invoke_agent <agent 名>` 节点，这个 agent 的模型调用和工具都挂在它下面。一条 trace 里有几个 agent 就有几个节点。同一个 agent 的两次调用如果在 1 秒内先后结束并且落在不同实例，这个节点的耗时可能少算最后一步。
 - 模型调用节点的名字固定是网关侧的模型名，调用方传的 `generation_name` 不生效。
+- trace 的 input 是用户在这一轮说的话，由网关从请求里取最后一条用户消息得到，调用方不用传。用户消息分成多段时，整段被一对 XML 标签包住的部分（比如 `<turn_context>...</turn_context>`）会被当成上下文去掉。完整的消息仍然在每个模型调用节点的 input 里。
 - 只有 `/health/readiness`、`/openapi.json`、`/docs`、`/redoc` 这几个地址限制为服务器本机访问。
 - 网络子网固定为 `172.28.0.0/24`。和服务器上别的 Docker 网络冲突时，要同时改 `docker-compose.yml` 和 `nginx.conf` 里的地址。
 - Prometheus 按实例抓取 `/metrics-1` 和 `/metrics-2`，请求头要带 `Authorization: Bearer <LITELLM_MASTER_KEY>`。
