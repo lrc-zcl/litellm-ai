@@ -823,7 +823,13 @@ async def test_langfuse_tools_of_one_reply_get_the_durations_the_caller_reported
             {"role": "tool", "tool_call_id": unreported["id"], "content": "windy"},
         ],
         mock_response="Rainy, sunny, and windy.",
-        metadata={"trace_id": trace_id, "tool_timings": {slow["id"]: [50_000, 53_000], fast["id"]: 400}},
+        metadata={
+            "trace_id": trace_id,
+            "tool_timings": [
+                {"name": "get_weather", "start": 50_000, "end": 53_000},
+                {"name": "get_weather", "start": 50_000, "end": 50_400},
+            ],
+        },
     )
     await _flush_langfuse()
 
