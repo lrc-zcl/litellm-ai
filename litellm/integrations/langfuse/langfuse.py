@@ -26,7 +26,7 @@ from litellm.integrations.langfuse.tool_calls import (
     new_tool_exchanges,
     tool_chain,
 )
-from litellm.integrations.langfuse.tool_timing import remember_handed_out, shared_store, tool_window
+from litellm.integrations.langfuse.tool_timing import first_seen_at, remember_handed_out, shared_store, tool_window
 from litellm.litellm_core_utils.core_helpers import (
     as_str_mapping,
     filter_exceptions_from_params,
@@ -996,17 +996,31 @@ class LangFuseLogger:
                 resolve_observation_id,
                 resolve_trace_id,
                 start_generation,
+                start_trace_observation,
                 trace_attributes,
             )
 
-            tool_exchanges: Final = new_tool_exchanges(kwargs)
-            joins_agent_loop: Final = (agent_loop is not None and agent_loop.continued) or (
-                caller_chose_trace and bool(tool_exchanges)
-            )
-
             resolved_trace_id: Final = resolve_trace_id(call_trace_id)  # pyright: ignore[reportArgumentType]  # metadata value, str or None at runtime
+            tool_clock: Final = shared_store()
+            tool_exchanges: Final = new_tool_exchanges(kwargs)
+            later_call_of_named_trace: Final = caller_chose_trace and (
+                bool(tool_exchanges)
+                or first_seen_at(store=tool_clock, trace_id=resolved_trace_id, subject="trace", at=start_time)
+                != start_time
+            )
+            joins_agent_loop: Final = (agent_loop is not None and agent_loop.continued) or later_call_of_named_trace
+
             continued_trace: Final = existing_trace_id is not None or joins_agent_loop
-            generation_is_trace_root: Final = not continued_trace and parent_observation_id is None
+            agent_name: Final = metadata.get("agent_id")
+            agent_observation_id: Final = (
+                resolve_observation_id(f"{resolved_trace_id}:agent:{agent_name}")
+                if isinstance(agent_name, str) and agent_name
+                else None
+            )
+            generation_parent_id: Final = (
+                resolve_observation_id(parent_observation_id) or agent_observation_id  # pyright: ignore[reportArgumentType]  # metadata value, str or None at runtime
+            )
+            generation_is_trace_root: Final = not continued_trace and generation_parent_id is None
             trace_public: Final = _trace_public_flag(trace_params.get("public"))
             trace_input: Final = trace_params.get("input")
             trace_output: Final = trace_params.get("output")
@@ -1044,7 +1058,7 @@ class LangFuseLogger:
             generation: Final = start_generation(
                 tracing=self.tracing,
                 trace_id=resolved_trace_id,
-                parent_observation_id=resolve_observation_id(parent_observation_id),  # pyright: ignore[reportArgumentType]  # metadata value, str or None at runtime
+                parent_observation_id=generation_parent_id,
                 existing_trace=continued_trace,
                 observation_id=resolve_observation_id(generation_params["id"]),
                 name=generation_params["name"],  # pyright: ignore[reportArgumentType]  # always the str set a few lines up
@@ -1052,12 +1066,26 @@ class LangFuseLogger:
                 public=trace_public,
                 attributes=MappingProxyType({**generation_attributes, **trace_level_attributes}),
             )
-            tool_clock: Final = shared_store()
             try:
+                if agent_observation_id is not None:
+                    start_trace_observation(
+                        tracing=self.tracing,
+                        trace_id=resolved_trace_id,
+                        observation_id=agent_observation_id,
+                        name=f"invoke_agent {agent_name}",
+                        start_time=first_seen_at(
+                            store=tool_clock, trace_id=resolved_trace_id, subject=f"agent:{agent_name}", at=start_time
+                        ),
+                        public=trace_public,
+                        attributes=observation_attributes(
+                            observation_type="agent", metadata=MappingProxyType({"agent_id": agent_name})
+                        ),
+                    ).end(end_time)
                 _log_tool_exchanges(
                     tracing=self.tracing,
                     trace_id=resolved_trace_id,
                     exchanges=tool_exchanges,
+                    parent_observation_id=agent_observation_id,
                     delivered_at=start_time,
                     clock=tool_clock,
                     public=trace_public,
@@ -1280,6 +1308,7 @@ def _log_tool_exchanges(
     tracing: "LangfuseTracing",
     trace_id: str,
     exchanges: Sequence[ToolExchange],
+    parent_observation_id: str | None,
     delivered_at: datetime | None,
     clock: BaseCache,
     public: bool | None,
@@ -1311,6 +1340,7 @@ def _log_tool_exchanges(
             tracing=tracing,
             trace_id=trace_id,
             observation_id=resolve_observation_id(f"{trace_id}:{exchange.call.id}"),
+            parent_observation_id=parent_observation_id,
             name=exchange.call.name or "tool",
             start_time=started_at,
             public=public,

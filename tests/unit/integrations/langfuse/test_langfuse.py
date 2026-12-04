@@ -656,6 +656,61 @@ async def test_langfuse_trace_the_caller_named_keeps_the_question_as_its_input_a
     assert _attributes(answered)["langfuse.trace.output"]["content"] == "It is sunny in Paris."
 
 
+@pytest.mark.asyncio
+async def test_langfuse_each_agent_of_a_trace_gets_one_node_holding_its_model_calls_and_tools(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    question: Final = "Weather in Paris?"
+    planner: Final = {"trace_id": trace_id, "agent_id": "Planner"}
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": question}],
+        mock_tool_calls=[tool_call],
+        metadata=planner,
+    )
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=_loop_follow_up(question, tool_call),
+        mock_response="It is sunny.",
+        metadata=planner,
+    )
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": "Summarize: it is sunny."}],
+        mock_response="Sunny.",
+        metadata={"trace_id": trace_id, "agent_id": "Writer"},
+    )
+    await _flush_langfuse()
+
+    agents: Final = _spans_of_type(route, "agent")
+    agent_ids: Final = {span["name"]: span["span_id"] for span in agents}
+    assert set(agent_ids) == {"invoke_agent Planner", "invoke_agent Writer"}
+    assert len({span["span_id"] for span in agents}) == 2
+    assert {span["trace_id"] for span in _exported_spans(route)} == {resolve_trace_id(trace_id)}
+    planner_start: Final = {span["start"] for span in agents if span["name"] == "invoke_agent Planner"}
+    assert len(planner_start) == 1
+
+    generations: Final = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
+    trace_inputs: Final = tuple(_attributes(span).get("langfuse.trace.input") for span in generations)
+    assert trace_inputs[0]["messages"][-1]["content"] == question
+    assert trace_inputs[1:] == (None, None)
+
+    children: Final = (*generations, *_spans_of_type(route, "tool"))
+    by_parent: Final = sorted(
+        (span["parent_span_id"], _attributes(span)["langfuse.observation.type"]) for span in children
+    )
+    assert by_parent == sorted(
+        [
+            (agent_ids["invoke_agent Planner"], "generation"),
+            (agent_ids["invoke_agent Planner"], "generation"),
+            (agent_ids["invoke_agent Planner"], "tool"),
+            (agent_ids["invoke_agent Writer"], "generation"),
+        ]
+    )
+
+
 def _loop_follow_up(question: str, tool_call: Mapping[str, object]) -> list[dict[str, object]]:
     return [
         {"role": "user", "content": question},

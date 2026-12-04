@@ -218,6 +218,8 @@ docker compose logs -f litellm-1
 - 工具调用的耗时是网关推算的，从模型返回工具调用的时刻算到下一次请求带回工具结果的时刻。它包含网络往返和 agent 自身的处理时间，所以会比工具真实的执行时间略长。同一轮并行调用的多个工具会显示相同的耗时。同一个工具结果被重复发送时，比如重试，按第一次送达的时刻计算。
 - 工具耗时依赖 Redis 在两个实例之间共享时间点，`ha-config.yaml` 里的 `cache` 配置不能去掉。记录保留 1 小时，工具执行超过 1 小时就不显示耗时。
 - 工具跟踪支持 Chat Completions、Anthropic Messages 和 Responses API 三种请求格式。
+- 请求头带 `x-litellm-agent-id` 时，trace 里会多一个 `invoke_agent <agent 名>` 节点，这个 agent 的模型调用和工具都挂在它下面。一条 trace 里有几个 agent 就有几个节点。同一个 agent 的两次调用如果在 1 秒内先后结束并且落在不同实例，这个节点的耗时可能少算最后一步。
+- 模型调用节点的名字固定是网关侧的模型名，调用方传的 `generation_name` 不生效。
 - 只有 `/health/readiness`、`/openapi.json`、`/docs`、`/redoc` 这几个地址限制为服务器本机访问。
 - 网络子网固定为 `172.28.0.0/24`。和服务器上别的 Docker 网络冲突时，要同时改 `docker-compose.yml` 和 `nginx.conf` 里的地址。
 - Prometheus 按实例抓取 `/metrics-1` 和 `/metrics-2`，请求头要带 `Authorization: Bearer <LITELLM_MASTER_KEY>`。

@@ -41,6 +41,18 @@ def remember_handed_out(*, store: BaseCache, trace_id: str, call_ids: Iterable[s
         store.set_cache(_key("handed_out", trace_id, call_id), at.timestamp(), ttl=_MOMENT_TTL_SECONDS)
 
 
+def first_seen_at(*, store: BaseCache, trace_id: str, subject: str, at: datetime | None) -> datetime | None:
+    """The earliest ``at`` any instance has reported for ``subject`` in this trace, which starts its observation."""
+    if at is None:
+        return None
+    now: Final = at.timestamp()
+    first: Final = _moment(store.get_cache(_key("first_seen", trace_id, subject)))
+    if first is not None and first <= now:
+        return at - timedelta(seconds=now - first)
+    store.set_cache(_key("first_seen", trace_id, subject), now, ttl=_MOMENT_TTL_SECONDS)
+    return at
+
+
 def tool_window(
     *, store: BaseCache, trace_id: str, call_id: str, delivered_at: datetime | None
 ) -> tuple[datetime | None, datetime | None]:

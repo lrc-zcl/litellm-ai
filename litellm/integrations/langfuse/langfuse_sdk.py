@@ -244,7 +244,7 @@ def trace_attributes(
 
 def observation_attributes(
     *,
-    observation_type: Literal["generation", "span", "tool"],
+    observation_type: Literal["generation", "span", "tool", "agent"],
     input: object = None,
     output: object = None,
     metadata: object = None,
@@ -431,6 +431,7 @@ def start_trace_observation(
     tracing: LangfuseTracing,
     trace_id: str,
     observation_id: str | None,
+    parent_observation_id: str | None = None,
     name: str,
     start_time: datetime | float | None,
     public: bool | None,
@@ -445,7 +446,7 @@ def start_trace_observation(
     span: Final = _start_span(
         tracing.tracer,
         name=name,
-        context=_parent_context(trace_id=trace_id, parent_observation_id=None, existing_trace=True),
+        context=_parent_context(trace_id=trace_id, parent_observation_id=parent_observation_id, existing_trace=True),
         start_time=start_time,
         trace_id=None,
         observation_id=observation_id,

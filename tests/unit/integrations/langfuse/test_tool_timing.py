@@ -64,3 +64,17 @@ def test_a_reused_call_id_is_timed_from_its_latest_hand_out():
     window = tool_window(store=store, trace_id="trace-a", call_id="call_0", delivered_at=second_delivery)
 
     assert window == (second_hand_out, second_delivery)
+
+
+def test_a_subject_keeps_the_earliest_moment_it_was_seen_in_its_trace():
+    from litellm.integrations.langfuse.tool_timing import first_seen_at
+
+    store = InMemoryCache()
+    later = _HANDED_OUT + timedelta(seconds=30)
+
+    seen = tuple(
+        first_seen_at(store=store, trace_id=trace_id, subject="agent:Planner", at=at)
+        for trace_id, at in (("trace-a", _HANDED_OUT), ("trace-a", later), ("trace-b", later))
+    )
+
+    assert seen == (_HANDED_OUT, _HANDED_OUT, later)
