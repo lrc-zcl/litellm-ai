@@ -390,6 +390,14 @@ def test_user_question_is_what_the_user_last_said_without_wrapped_context(
             ),
             json.dumps('{"success":false,"message":"boom"}'),
         ),
+        (ToolResult(call_id="c", output="[ERROR] sandbox is not ready"), "[ERROR] sandbox is not ready"),
+        (
+            ToolResult(
+                call_id="c",
+                output=[{"type": "text", "text": "partial rows"}, {"type": "text", "text": "[ERROR] cut off"}],
+            ),
+            "partial rows[ERROR] cut off",
+        ),
         (ToolResult(call_id="c", output="quota exceeded", flagged_as_error=True), "quota exceeded"),
         (ToolResult(call_id="c", output=None, flagged_as_error=True), "The tool reported an error"),
         (ToolResult(call_id="c", output="Error: " + "x" * 600), "Error: " + "x" * 493),
@@ -405,6 +413,8 @@ def test_user_question_is_what_the_user_last_said_without_wrapped_context(
         "framework error in a content block",
         "json success false",
         "json success false encoded as a string again",
+        "bracketed error marker",
+        "error marker on a later text part",
         "anthropic is_error flag",
         "flag without any text",
         "long error is cut",

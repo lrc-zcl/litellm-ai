@@ -49,7 +49,7 @@ class ToolChain:
 
 
 _WRAPPED_CONTEXT: Final = re.compile(r"<([A-Za-z_][\w.-]*)>.*</\1>", re.DOTALL)
-_ERROR_PREFIX: Final = "Error:"
+_ERROR_PREFIXES: Final = ("Error:", "[ERROR]")
 _MAX_FAILURE_CHARS: Final = 500
 _RESPONSES_CALL_ITEMS: Final = ("function_call", "custom_tool_call")
 _RESPONSES_OUTPUT_ITEMS: Final = ("function_call_output", "custom_tool_call_output")
@@ -99,10 +99,10 @@ def _results_in(item: Mapping[str, object]) -> Iterator[ToolResult]:
             yield from _result(block.get("tool_use_id"), block.get("content"), block.get("is_error") is True)
 
 
-def _output_text(output: object) -> str:
+def _output_texts(output: object) -> tuple[str, ...]:
     if isinstance(output, str):
-        return output
-    return "".join(text for text in (block.get("text") for block in _mappings(output)) if isinstance(text, str))
+        return (output,)
+    return tuple(text for text in (block.get("text") for block in _mappings(output)) if isinstance(text, str))
 
 
 def _json(text: object) -> object:
@@ -122,14 +122,17 @@ def _says_unsuccessful(text: str) -> bool:
 
 
 def tool_failure(result: ToolResult) -> str | None:
-    """What a failed tool reported, read from the three ways a caller can say so.
+    """What a failed tool reported, read from the ways a caller can say so.
 
-    Anthropic's ``is_error`` flag, a result that opens with ``Error:`` the way agent frameworks report an exception,
-    and a JSON result with ``"success": false``.
+    Anthropic's ``is_error`` flag, a JSON result with ``"success": false``, and any text part that opens with
+    ``Error:`` or ``[ERROR]``. The last two are AgentScope's own rules: ``ToolResultBlock.error`` writes every
+    exception, timeout and MCP error as ``Error: <message>``, and its agent reads ``[ERROR]`` as a failed result.
     """
-    text: Final = _output_text(result.output).strip()
-    if result.flagged_as_error or text.startswith(_ERROR_PREFIX) or _says_unsuccessful(text):
-        return text[:_MAX_FAILURE_CHARS] or "The tool reported an error"
+    texts: Final = tuple(text.strip() for text in _output_texts(result.output))
+    whole: Final = "".join(texts)
+    opens_as_error: Final = any(text.startswith(_ERROR_PREFIXES) for text in texts)
+    if result.flagged_as_error or opens_as_error or _says_unsuccessful(whole):
+        return whole[:_MAX_FAILURE_CHARS] or "The tool reported an error"
     return None
 
 
