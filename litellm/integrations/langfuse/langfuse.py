@@ -1070,7 +1070,9 @@ class LangFuseLogger:
             generation_is_trace_root: Final = not continued_trace and generation_parent_id is None
             trace_public: Final = _trace_public_flag(trace_params.get("public"))
             trace_input: Final = trace_params.get("input")
-            trace_output: Final = trace_params.get("output")
+            asked_tool_calls: Final = handed_out_tool_calls(response_obj)
+            # A reply that asks for tools is a step of the turn, not its answer, so it does not become the output.
+            trace_output: Final = None if asked_tool_calls else trace_params.get("output")
             trace_level_attributes: Final = trace_attributes(
                 name=trace_params.get("name"),
                 user_id=trace_params.get("user_id"),
@@ -1154,7 +1156,7 @@ class LangFuseLogger:
                 remember_handed_out(
                     store=tool_clock,
                     trace_id=resolved_trace_id,
-                    call_ids=(call.id for call in handed_out_tool_calls(response_obj)),
+                    call_ids=(call.id for call in asked_tool_calls),
                     at=end_time,
                 )
                 log_provider_specific_information_as_span(

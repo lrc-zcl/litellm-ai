@@ -952,3 +952,34 @@ async def test_langfuse_agent_node_carries_the_question_it_was_asked_and_its_lat
     assert _attributes(first)["langfuse.observation.input"] == question
     assert _attributes(latest)["langfuse.observation.input"] == question
     assert _attributes(latest)["langfuse.observation.output"]["content"] == "It is sunny in Paris."
+
+
+@pytest.mark.asyncio
+async def test_langfuse_a_reply_that_asks_for_tools_does_not_become_the_output_of_the_trace_or_the_agent(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    question: Final = "Weather in Paris?"
+    agent: Final = {"trace_id": trace_id, "agent_id": "Planner"}
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": question}],
+        mock_tool_calls=[tool_call],
+        metadata=agent,
+    )
+    await _flush_langfuse()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=_loop_follow_up(question, tool_call),
+        mock_response="It is sunny in Paris.",
+        metadata=agent,
+    )
+    await _flush_langfuse()
+
+    asked, answered = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
+    assert "langfuse.trace.output" not in _attributes(asked)
+    assert _attributes(answered)["langfuse.trace.output"]["content"] == "It is sunny in Paris."
+    stepping, done = sorted(_spans_of_type(route, "agent"), key=lambda span: span["end"])
+    assert "langfuse.observation.output" not in _attributes(stepping)
+    assert _attributes(done)["langfuse.observation.output"]["content"] == "It is sunny in Paris."
