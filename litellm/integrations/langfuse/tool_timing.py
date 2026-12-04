@@ -7,6 +7,7 @@ The window also holds the network round trip and whatever else the caller did be
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -22,6 +23,7 @@ from litellm.caching.redis_cache import RedisCache
 from litellm.litellm_core_utils.core_helpers import as_str_mapping
 
 _MOMENT_TTL_SECONDS: Final = 3600
+_MAX_KEPT_CHARS: Final = 4000
 _MAX_REPORTED_MS: Final = 24 * 3600 * 1000.0
 _CLOCK_SLACK: Final = timedelta(seconds=1)
 _SINGLE_PROCESS_STORE: Final = InMemoryCache()
@@ -58,6 +60,26 @@ def first_seen_at(*, store: BaseCache, trace_id: str, subject: str, at: datetime
         return at - timedelta(seconds=now - first)
     store.set_cache(_key("first_seen", trace_id, subject), now, ttl=_MOMENT_TTL_SECONDS)
     return at
+
+
+def _decoded_text(value: object) -> str | None:
+    """Redis hands the stored JSON string back decoded, the in-process store hands it back as written."""
+    if not isinstance(value, str):
+        return None
+    try:
+        decoded: Final = json.loads(value)
+    except ValueError:
+        return value
+    return decoded if isinstance(decoded, str) else value
+
+
+def first_text(*, store: BaseCache, trace_id: str, subject: str, text: str) -> str:
+    """The first ``text`` any instance reported for ``subject`` in this trace, so later reports repeat it."""
+    kept: Final = _decoded_text(store.get_cache(_key("first_text", trace_id, subject)))
+    if kept:
+        return kept
+    store.set_cache(_key("first_text", trace_id, subject), json.dumps(text[:_MAX_KEPT_CHARS]), ttl=_MOMENT_TTL_SECONDS)
+    return text
 
 
 def tool_window(

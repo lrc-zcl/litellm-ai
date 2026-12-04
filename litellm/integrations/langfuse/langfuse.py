@@ -30,6 +30,7 @@ from litellm.integrations.langfuse.tool_calls import (
 )
 from litellm.integrations.langfuse.tool_timing import (
     first_seen_at,
+    first_text,
     remember_handed_out,
     reported_timings,
     reported_windows,
@@ -1049,9 +1050,9 @@ class LangFuseLogger:
             resolved_trace_id: Final = resolve_trace_id(call_trace_id)  # pyright: ignore[reportArgumentType]  # metadata value, str or None at runtime
             tool_clock: Final = shared_store()
             tool_exchanges: Final = new_tool_exchanges(kwargs)
-            later_call_of_named_trace: Final = caller_chose_trace and (
-                bool(tool_exchanges)
-                or first_seen_at(store=tool_clock, trace_id=resolved_trace_id, subject="trace", at=start_time)
+            later_call_of_named_trace: Final = (
+                caller_chose_trace
+                and first_seen_at(store=tool_clock, trace_id=resolved_trace_id, subject="trace", at=start_time)
                 != start_time
             )
             joins_agent_loop: Final = (agent_loop is not None and agent_loop.continued) or later_call_of_named_trace
@@ -1124,7 +1125,17 @@ class LangFuseLogger:
                         ),
                         public=trace_public,
                         attributes=observation_attributes(
-                            observation_type="agent", metadata=MappingProxyType({"agent_id": agent_name})
+                            observation_type="agent",
+                            input=first_text(
+                                store=tool_clock,
+                                trace_id=resolved_trace_id,
+                                subject=f"agent:{agent_name}",
+                                text=trace_input,
+                            )
+                            if isinstance(trace_input, str)
+                            else trace_input,
+                            output=trace_output,
+                            metadata=MappingProxyType({"agent_id": agent_name}),
                         ),
                     ).end(end_time)
                 _log_tool_exchanges(

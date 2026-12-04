@@ -180,3 +180,17 @@ def test_reported_timings_that_do_not_fit_the_window_the_gateway_saw_are_not_use
 
     assert (set(windows) == {"call_a", "call_b"}) is fits
     assert fits or dict(windows) == {}
+
+
+def test_the_first_text_reported_for_a_subject_is_repeated_exactly_and_kept_per_trace():
+    from litellm.integrations.langfuse.tool_timing import first_text
+
+    store = InMemoryCache()
+    asked = 'She said "hi" and asked: weather?'
+
+    seen = tuple(
+        first_text(store=store, trace_id=trace_id, subject="agent:Planner", text=text)
+        for trace_id, text in (("trace-a", asked), ("trace-a", "a later, longer prompt"), ("trace-b", "another"))
+    )
+
+    assert seen == (asked, asked, "another")

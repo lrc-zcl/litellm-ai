@@ -901,3 +901,54 @@ async def test_langfuse_tools_of_one_reply_get_the_durations_the_caller_reported
         unreported["id"]: "inferred by the gateway",
     }
     assert "langfuse.observation.metadata.tool_timings" not in _attributes(answered)
+
+
+@pytest.mark.asyncio
+async def test_langfuse_first_call_of_a_caller_named_trace_sets_its_input_even_when_it_delivers_tool_results(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    question: Final = "Weather in Paris?"
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=_loop_follow_up(question, _weather_tool_call()),
+        mock_response="It is sunny in Paris.",
+        metadata={"trace_id": trace_id},
+    )
+    await _flush_langfuse()
+
+    (generation,) = _spans_of_type(route, "generation")
+    assert _attributes(generation)["langfuse.trace.input"] == question
+
+
+@pytest.mark.asyncio
+async def test_langfuse_agent_node_carries_the_question_it_was_asked_and_its_latest_answer(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    question: Final = "Weather in Paris?"
+    agent: Final = {"trace_id": trace_id, "agent_id": "Planner"}
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": question}],
+        mock_tool_calls=[tool_call],
+        metadata=agent,
+    )
+    await _flush_langfuse()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[
+            *_loop_follow_up(question, tool_call),
+            {"role": "user", "content": "<system-reminder>now is noon</system-reminder> and reply briefly"},
+        ],
+        mock_response="It is sunny in Paris.",
+        metadata=agent,
+    )
+    await _flush_langfuse()
+
+    first, latest = sorted(_spans_of_type(route, "agent"), key=lambda span: span["end"])
+    assert first["span_id"] == latest["span_id"]
+    assert _attributes(first)["langfuse.observation.input"] == question
+    assert _attributes(latest)["langfuse.observation.input"] == question
+    assert _attributes(latest)["langfuse.observation.output"]["content"] == "It is sunny in Paris."
