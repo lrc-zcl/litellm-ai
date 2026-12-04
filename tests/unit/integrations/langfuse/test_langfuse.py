@@ -880,8 +880,8 @@ async def test_langfuse_tools_of_one_reply_get_the_durations_the_caller_reported
         metadata={
             "trace_id": trace_id,
             "tool_timings": [
-                {"name": "get_weather", "start": 50_000, "end": 53_000},
-                {"name": "get_weather", "start": 50_000, "end": 50_400},
+                {"name": "get_weather", "start": 50_000, "end": 50_300},
+                {"name": "get_weather", "start": 50_000, "end": 50_040},
             ],
         },
     )
@@ -892,7 +892,7 @@ async def test_langfuse_tools_of_one_reply_get_the_durations_the_caller_reported
     }
     asked, answered = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
     durations_ms: Final = {call_id: round((span["end"] - span["start"]) / 1_000_000) for call_id, span in tools.items()}
-    assert (durations_ms[slow["id"]], durations_ms[fast["id"]]) == (3000, 400)
+    assert (durations_ms[slow["id"]], durations_ms[fast["id"]]) == (300, 40)
     assert tools[slow["id"]]["start"] == pytest.approx(asked["end"], abs=2_000)
     assert tools[unreported["id"]]["end"] == answered["start"]
     assert {call_id: _attributes(span)["langfuse.observation.metadata.timing"] for call_id, span in tools.items()} == {

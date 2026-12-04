@@ -23,6 +23,7 @@ from litellm.litellm_core_utils.core_helpers import as_str_mapping
 
 _MOMENT_TTL_SECONDS: Final = 3600
 _MAX_REPORTED_MS: Final = 24 * 3600 * 1000.0
+_CLOCK_SLACK: Final = timedelta(seconds=1)
 _SINGLE_PROCESS_STORE: Final = InMemoryCache()
 
 
@@ -119,13 +120,17 @@ def _sent_timing(entry: object) -> _SentTiming | None:
     )
 
 
+def _latest_runs(call_ids: Sequence[str], runs: Sequence[ReportedTiming]) -> Iterable[tuple[str, ReportedTiming]]:
+    return zip(call_ids, runs[max(len(runs) - len(call_ids), 0) :], strict=False)
+
+
 def reported_timings(raw: object, calls: Sequence[tuple[str, str | None]]) -> Mapping[str, ReportedTiming]:
     """The tool timings a caller sent, matched to the ``(call id, tool name)`` pairs this request delivers.
 
     ``raw`` is a list of ``{"name": ..., "start": ms, "end": ms}`` entries in the order the tools ran. An entry
-    that carries the call's ``id`` goes to that call. Any other entry goes to the next call of the same tool name
-    that is still without a timing, so a caller that only wraps its tool functions never needs the call ids.
-    Malformed entries are dropped.
+    that carries the call's ``id`` goes to that call. The rest are matched by tool name, the latest runs of a
+    tool to the calls of that tool in order, so a caller that only wraps its tool functions never needs the call
+    ids and an older run it never delivered is left out. Malformed entries are dropped.
     """
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
         return MappingProxyType({})
@@ -135,10 +140,9 @@ def reported_timings(raw: object, calls: Sequence[tuple[str, str | None]]) -> Ma
     unclaimed: Final = tuple(entry for entry in sent if entry.call_id not in call_ids)
     waiting: Final = tuple((call_id, name) for call_id, name in calls if call_id not in by_id)
     by_name: Final = chain.from_iterable(
-        zip(
-            (call_id for call_id, call_name in waiting if call_name == name),
-            (entry.timing for entry in unclaimed if entry.name == name),
-            strict=False,
+        _latest_runs(
+            tuple(call_id for call_id, call_name in waiting if call_name == name),
+            tuple(entry.timing for entry in unclaimed if entry.name == name),
         )
         for name in frozenset(name for _, name in waiting if name is not None)
     )
@@ -152,11 +156,14 @@ def reported_windows(
 
     Only the durations and the gaps between the tools come from the caller, so a caller whose clock is off still
     lands in the right place. The earliest tool starts when its call left the gateway, or, when that moment is
-    unknown, the batch ends when its results arrived.
+    unknown, the batch ends when its results arrived. Timings that would not fit between those two moments do not
+    describe this batch, so none of them is used.
     """
     first_started_ms: Final = min((timing.started_ms for timing in timings.values()), default=0.0)
     offsets: Final = {call_id: timing.started_ms - first_started_ms for call_id, timing in timings.items()}
     batch_ms: Final = max((offsets[call_id] + timing.duration_ms for call_id, timing in timings.items()), default=0.0)
+    if handed_out_at is not None and timedelta(milliseconds=batch_ms) > delivered_at - handed_out_at + _CLOCK_SLACK:
+        return MappingProxyType({})
     anchor: Final = handed_out_at if handed_out_at is not None else delivered_at - timedelta(milliseconds=batch_ms)
     return MappingProxyType(
         {

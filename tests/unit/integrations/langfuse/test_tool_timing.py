@@ -150,3 +150,33 @@ def test_malformed_or_unmatched_reported_timings_are_ignored(raw: object):
     from litellm.integrations.langfuse.tool_timing import reported_timings
 
     assert dict(reported_timings(raw, (("call_a", "search"),))) == {}
+
+
+def test_an_older_run_the_caller_never_delivered_does_not_take_the_place_of_the_latest_runs():
+    from litellm.integrations.langfuse.tool_timing import reported_timings
+
+    calls = (("call_1", "search"), ("call_2", "search"))
+    timings = reported_timings([_entry("search", 0, 9), _entry("search", 20, 21), _entry("search", 21, 23)], calls)
+
+    assert {call_id: timing.duration_ms for call_id, timing in timings.items()} == {"call_1": 1000, "call_2": 2000}
+
+
+@pytest.mark.parametrize(
+    "runs, fits",
+    [
+        ([_entry("a", 0, 4), _entry("b", 4, 9)], True),
+        ([_entry("a", 0, 4), _entry("b", 4, 9.9)], True),
+        ([_entry("a", 0, 4), _entry("b", 4, 11)], False),
+        ([_entry("a", 0, 1), _entry("b", 600, 601)], False),
+    ],
+    ids=["fills the window", "within clock slack", "longer than the window", "runs far apart"],
+)
+def test_reported_timings_that_do_not_fit_the_window_the_gateway_saw_are_not_used(runs: list[object], fits: bool):
+    from litellm.integrations.langfuse.tool_timing import reported_timings, reported_windows
+
+    timings = reported_timings(runs, (("call_a", "a"), ("call_b", "b")))
+
+    windows = reported_windows(handed_out_at=_HANDED_OUT, delivered_at=_DELIVERED, timings=timings)
+
+    assert (set(windows) == {"call_a", "call_b"}) is fits
+    assert fits or dict(windows) == {}
