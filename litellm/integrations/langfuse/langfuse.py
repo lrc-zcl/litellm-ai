@@ -27,14 +27,7 @@ from litellm.integrations.langfuse.tool_calls import (
     tool_chain,
     user_question,
 )
-from litellm.integrations.langfuse.tool_timing import (
-    first_seen_at,
-    remember_handed_out,
-    reported_timings,
-    reported_windows,
-    shared_store,
-    tool_window,
-)
+from litellm.integrations.langfuse.tool_timing import first_seen_at, remember_handed_out, shared_store, tool_window
 from litellm.litellm_core_utils.core_helpers import (
     as_str_mapping,
     filter_exceptions_from_params,
@@ -78,7 +71,6 @@ else:
 
 _DENIED_STEERING_KEYS: Final = frozenset({"headers", "endpoint", "caching_groups", "previous_models"})
 _NO_METADATA: Final[Mapping[str, object]] = MappingProxyType({})
-_NO_WINDOWS: Final[Mapping[str, tuple[datetime, datetime]]] = MappingProxyType({})
 _REDACTED_PROXY_HEADERS: Final[frozenset[str]] = frozenset({"authorization", "cookie", "referer"})
 
 
@@ -797,7 +789,6 @@ class LangFuseLogger:
             )
             session_id: Final = clean_metadata.pop("session_id", None)
             trace_name = cast(str | None, clean_metadata.pop("trace_name", None))
-            caller_tool_timings: Final = clean_metadata.pop("tool_timings", None)
             clean_metadata.pop("trace_id", None)
             existing_trace_id: Final = clean_metadata.pop("existing_trace_id", None)
             requested_trace_keys: Final = _as_steering_key_sequence(clean_metadata.pop("update_trace_keys", ()))
@@ -1105,7 +1096,6 @@ class LangFuseLogger:
                     exchanges=tool_exchanges,
                     parent_observation_id=agent_observation_id,
                     delivered_at=start_time,
-                    caller_timings=caller_tool_timings,
                     clock=tool_clock,
                     public=trace_public,
                     mask_input=mask_input,
@@ -1329,7 +1319,6 @@ def _log_tool_exchanges(
     exchanges: Sequence[ToolExchange],
     parent_observation_id: str | None,
     delivered_at: datetime | None,
-    caller_timings: object,
     clock: BaseCache,
     public: bool | None,
     mask_input: bool,
@@ -1339,8 +1328,7 @@ def _log_tool_exchanges(
     """Report each tool the caller ran since its last model call.
 
     The gateway cannot see the tool run. The observation spans from the model reply that asked for the tool to the
-    request that brought its result back, and has no duration when that reply was not seen. A caller that sends
-    ``tool_timings`` gets each tool's own duration instead.
+    request that brought its result back, and has no duration when that reply was not seen.
     """
     from litellm.integrations.langfuse.langfuse_sdk import (
         observation_attributes,
@@ -1353,25 +1341,10 @@ def _log_tool_exchanges(
             return value
         return LangFuseLogger._apply_masking_function(value, masking_function)  # pyright: ignore[reportPrivateUsage]  # the logger's own masking helper
 
-    inferred: Final = {
-        exchange.call.id: tool_window(
+    for exchange in exchanges:
+        started_at, ended_at = tool_window(
             store=clock, trace_id=trace_id, call_id=exchange.call.id, delivered_at=delivered_at
         )
-        for exchange in exchanges
-    }
-    handed_out: Final = tuple(start for start, end in inferred.values() if start is not None and start != end)
-    reported: Final = (
-        reported_windows(
-            handed_out_at=min(handed_out) if handed_out else None,
-            delivered_at=delivered_at,
-            timings=reported_timings(caller_timings, inferred),
-        )
-        if delivered_at is not None
-        else _NO_WINDOWS
-    )
-
-    for exchange in exchanges:
-        started_at, ended_at = reported.get(exchange.call.id, inferred[exchange.call.id])
         start_trace_observation(
             tracing=tracing,
             trace_id=trace_id,
@@ -1384,14 +1357,7 @@ def _log_tool_exchanges(
                 observation_type="tool",
                 input="redacted-by-litellm" if mask_input else masked(exchange.call.arguments),
                 output="redacted-by-litellm" if mask_output else masked(exchange.output),
-                metadata=MappingProxyType(
-                    {
-                        "tool_call_id": exchange.call.id,
-                        "timing": "reported by the caller"
-                        if exchange.call.id in reported
-                        else "inferred by the gateway",
-                    }
-                ),
+                metadata=MappingProxyType({"tool_call_id": exchange.call.id}),
                 level="ERROR" if exchange.failure is not None else None,
                 status_message=None
                 if exchange.failure is None
