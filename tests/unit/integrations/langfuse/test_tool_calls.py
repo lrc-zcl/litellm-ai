@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from litellm.integrations.langfuse.tool_calls import (
@@ -7,6 +9,7 @@ from litellm.integrations.langfuse.tool_calls import (
     tool_chain,
     user_question,
 )
+from litellm.integrations.langfuse.tool_calls import ToolResult, tool_failure
 from litellm.types.utils import EmbeddingResponse, ImageResponse, ModelResponse, RerankResponse, TranscriptionResponse
 
 _CHAT_FIRST_CALL = {
@@ -364,3 +367,85 @@ def test_user_question_is_what_the_user_last_said_without_wrapped_context(
     kwargs: dict[str, object], expected: str | None
 ):
     assert user_question(kwargs) == expected
+
+
+@pytest.mark.parametrize(
+    "result, expected",
+    [
+        (
+            ToolResult(call_id="c", output="Error: page fetch failed: 403 Forbidden"),
+            "Error: page fetch failed: 403 Forbidden",
+        ),
+        (
+            ToolResult(call_id="c", output=[{"type": "text", "text": "Error: parent block not found"}]),
+            "Error: parent block not found",
+        ),
+        (
+            ToolResult(call_id="c", output='{"success": false, "error": "user not found"}'),
+            '{"success": false, "error": "user not found"}',
+        ),
+        (
+            ToolResult(
+                call_id="c", output=[{"type": "text", "text": json.dumps('{"success":false,"message":"boom"}')}]
+            ),
+            json.dumps('{"success":false,"message":"boom"}'),
+        ),
+        (ToolResult(call_id="c", output="quota exceeded", flagged_as_error=True), "quota exceeded"),
+        (ToolResult(call_id="c", output=None, flagged_as_error=True), "The tool reported an error"),
+        (ToolResult(call_id="c", output="Error: " + "x" * 600), "Error: " + "x" * 493),
+        (ToolResult(call_id="c", output="sunny, 21C"), None),
+        (ToolResult(call_id="c", output="No errors found in the log. Error: appears mid text"), None),
+        (ToolResult(call_id="c", output='{"success": true, "error": null}'), None),
+        (ToolResult(call_id="c", output='{"success": "false"}'), None),
+        (ToolResult(call_id="c", output="[1, 2, 3]"), None),
+        (ToolResult(call_id="c", output=None), None),
+    ],
+    ids=[
+        "framework error text",
+        "framework error in a content block",
+        "json success false",
+        "json success false encoded as a string again",
+        "anthropic is_error flag",
+        "flag without any text",
+        "long error is cut",
+        "ordinary result",
+        "the word error later in the text",
+        "json success true",
+        "success as a string is not a failure",
+        "json that is not an object",
+        "no output",
+    ],
+)
+def test_tool_failure_reads_the_ways_a_tool_reports_an_error(result: ToolResult, expected: str | None):
+    assert tool_failure(result) == expected
+
+
+def test_new_tool_exchanges_carry_the_anthropic_error_flag_only_for_the_flagged_result():
+    kwargs = {
+        "messages": [
+            {"role": "user", "content": "Weather in Paris and Rome?"},
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "tool_use", "id": "toolu_1", "name": "get_weather", "input": {"city": "Paris"}},
+                    {"type": "tool_use", "id": "toolu_2", "name": "get_weather", "input": {"city": "Rome"}},
+                ],
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "toolu_1",
+                        "content": "upstream timed out",
+                        "is_error": True,
+                    },
+                    {"type": "tool_result", "tool_use_id": "toolu_2", "content": "sunny"},
+                ],
+            },
+        ]
+    }
+
+    failures = {exchange.call.id: exchange.failure for exchange in new_tool_exchanges(kwargs)}
+
+    assert failures == {"toolu_1": "upstream timed out", "toolu_2": None}

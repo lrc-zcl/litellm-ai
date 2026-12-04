@@ -6,6 +6,7 @@ agent sends back. Chat Completions, Anthropic Messages, and Responses API items 
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -26,12 +27,16 @@ class ToolCall:
 class ToolResult:
     call_id: str
     output: object
+    flagged_as_error: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class ToolExchange:
+    """``failure`` is what the tool said went wrong, or None when its result does not read as a failure."""
+
     call: ToolCall
     output: object
+    failure: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +49,8 @@ class ToolChain:
 
 
 _WRAPPED_CONTEXT: Final = re.compile(r"<([A-Za-z_][\w.-]*)>.*</\1>", re.DOTALL)
+_ERROR_PREFIX: Final = "Error:"
+_MAX_FAILURE_CHARS: Final = 500
 _RESPONSES_CALL_ITEMS: Final = ("function_call", "custom_tool_call")
 _RESPONSES_OUTPUT_ITEMS: Final = ("function_call_output", "custom_tool_call_output")
 
@@ -77,9 +84,9 @@ def _calls_in(item: Mapping[str, object]) -> Iterator[ToolCall]:
             yield from _call(block.get("id"), block.get("name"), block.get("input"))
 
 
-def _result(call_id: object, output: object) -> Iterator[ToolResult]:
+def _result(call_id: object, output: object, flagged_as_error: bool = False) -> Iterator[ToolResult]:
     if isinstance(call_id, str) and call_id:
-        yield ToolResult(call_id=call_id, output=output)
+        yield ToolResult(call_id=call_id, output=output, flagged_as_error=flagged_as_error)
 
 
 def _results_in(item: Mapping[str, object]) -> Iterator[ToolResult]:
@@ -89,7 +96,41 @@ def _results_in(item: Mapping[str, object]) -> Iterator[ToolResult]:
         yield from _result(item.get("tool_call_id"), item.get("content"))
     for block in _mappings(item.get("content")):
         if block.get("type") == "tool_result":
-            yield from _result(block.get("tool_use_id"), block.get("content"))
+            yield from _result(block.get("tool_use_id"), block.get("content"), block.get("is_error") is True)
+
+
+def _output_text(output: object) -> str:
+    if isinstance(output, str):
+        return output
+    return "".join(text for text in (block.get("text") for block in _mappings(output)) if isinstance(text, str))
+
+
+def _json(text: object) -> object:
+    if not isinstance(text, str):
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def _says_unsuccessful(text: str) -> bool:
+    """A JSON result, possibly encoded as a string once more, whose ``success`` field is false."""
+    decoded: Final = _json(text)
+    payload: Final = as_str_mapping(_json(decoded) if isinstance(decoded, str) else decoded)
+    return payload is not None and payload.get("success") is False
+
+
+def tool_failure(result: ToolResult) -> str | None:
+    """What a failed tool reported, read from the three ways a caller can say so.
+
+    Anthropic's ``is_error`` flag, a result that opens with ``Error:`` the way agent frameworks report an exception,
+    and a JSON result with ``"success": false``.
+    """
+    text: Final = _output_text(result.output).strip()
+    if result.flagged_as_error or text.startswith(_ERROR_PREFIX) or _says_unsuccessful(text):
+        return text[:_MAX_FAILURE_CHARS] or "The tool reported an error"
+    return None
 
 
 def _is_model_turn(item: Mapping[str, object]) -> bool:
@@ -162,6 +203,7 @@ def new_tool_exchanges(kwargs: Mapping[str, object]) -> tuple[ToolExchange, ...]
         ToolExchange(
             call=calls.get(result.call_id, ToolCall(id=result.call_id, name=None, arguments=None)),
             output=result.output,
+            failure=tool_failure(result),
         )
         for result in results
     )

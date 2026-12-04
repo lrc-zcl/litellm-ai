@@ -768,3 +768,30 @@ async def test_langfuse_trace_id_header_keeps_an_agent_loop_in_the_trace_the_cal
 
     assert {span["trace_id"] for span in _exported_spans(route)} == {resolve_trace_id(trace_id)}
     assert len(_spans_of_type(route, "tool")) == 1
+
+
+@pytest.mark.asyncio
+async def test_langfuse_marks_a_tool_run_that_reported_an_error(langfuse_export: tuple[respx.Route, str]) -> None:
+    route, _ = langfuse_export
+    failed: Final = _weather_tool_call()
+    worked: Final = _weather_tool_call()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[
+            {"role": "user", "content": "Weather in Paris and Rome?"},
+            {"role": "assistant", "content": None, "tool_calls": [failed, worked]},
+            {"role": "tool", "tool_call_id": failed["id"], "content": "Error: upstream timed out"},
+            {"role": "tool", "tool_call_id": worked["id"], "content": "sunny, 21C"},
+        ],
+        mock_response="Rome is sunny. Paris is unknown.",
+    )
+    await _flush_langfuse()
+
+    reported: Final = {
+        _attributes(span)["langfuse.observation.metadata.tool_call_id"]: (
+            _attributes(span).get("langfuse.observation.level"),
+            _attributes(span).get("langfuse.observation.status_message"),
+        )
+        for span in _spans_of_type(route, "tool")
+    }
+    assert reported == {failed["id"]: ("ERROR", "Error: upstream timed out"), worked["id"]: (None, None)}

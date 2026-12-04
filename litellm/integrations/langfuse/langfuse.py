@@ -1358,6 +1358,12 @@ def _log_tool_exchanges(
                 input="redacted-by-litellm" if mask_input else masked(exchange.call.arguments),
                 output="redacted-by-litellm" if mask_output else masked(exchange.output),
                 metadata=MappingProxyType({"tool_call_id": exchange.call.id}),
+                level="ERROR" if exchange.failure is not None else None,
+                status_message=None
+                if exchange.failure is None
+                else "redacted-by-litellm"
+                if mask_output
+                else masked(exchange.failure),
             ),
         ).end(ended_at)
 
