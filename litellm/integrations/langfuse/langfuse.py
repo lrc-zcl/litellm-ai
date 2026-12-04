@@ -1328,7 +1328,8 @@ def _log_tool_exchanges(
     """Report each tool the caller ran since its last model call.
 
     The gateway cannot see the tool run. The observation spans from the model reply that asked for the tool to the
-    request that brought its result back, and has no duration when that reply was not seen.
+    request that brought its result back, and has no duration when that reply was not seen. Tools the model asked
+    for in one reply come back together, so they hang under one node that says they share that window.
     """
     from litellm.integrations.langfuse.langfuse_sdk import (
         observation_attributes,
@@ -1341,15 +1342,42 @@ def _log_tool_exchanges(
             return value
         return LangFuseLogger._apply_masking_function(value, masking_function)  # pyright: ignore[reportPrivateUsage]  # the logger's own masking helper
 
-    for exchange in exchanges:
-        started_at, ended_at = tool_window(
+    windows: Final = {
+        exchange.call.id: tool_window(
             store=clock, trace_id=trace_id, call_id=exchange.call.id, delivered_at=delivered_at
         )
+        for exchange in exchanges
+    }
+    batch_id: Final = resolve_observation_id(f"{trace_id}:tools:{exchanges[0].call.id}") if len(exchanges) > 1 else None
+    if batch_id is not None:
+        starts: Final = tuple(start for start, _ in windows.values() if start is not None)
+        start_trace_observation(
+            tracing=tracing,
+            trace_id=trace_id,
+            observation_id=batch_id,
+            parent_observation_id=parent_observation_id,
+            name=f"tools ×{len(exchanges)}",
+            start_time=min(starts) if starts else delivered_at,
+            public=public,
+            attributes=observation_attributes(
+                observation_type="span",
+                metadata=MappingProxyType(
+                    {
+                        "tool_calls": len(exchanges),
+                        "timing": "The model asked for these tools in one reply and their results came back together,"
+                        " so they share this one time window.",
+                    }
+                ),
+            ),
+        ).end(delivered_at)
+
+    for exchange in exchanges:
+        started_at, ended_at = windows[exchange.call.id]
         start_trace_observation(
             tracing=tracing,
             trace_id=trace_id,
             observation_id=resolve_observation_id(f"{trace_id}:{exchange.call.id}"),
-            parent_observation_id=parent_observation_id,
+            parent_observation_id=batch_id or parent_observation_id,
             name=exchange.call.name or "tool",
             start_time=started_at,
             public=public,

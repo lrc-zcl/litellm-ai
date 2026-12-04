@@ -795,3 +795,57 @@ async def test_langfuse_marks_a_tool_run_that_reported_an_error(langfuse_export:
         for span in _spans_of_type(route, "tool")
     }
     assert reported == {failed["id"]: ("ERROR", "Error: upstream timed out"), worked["id"]: (None, None)}
+
+
+@pytest.mark.asyncio
+async def test_langfuse_tools_asked_for_in_one_reply_hang_under_one_node_that_spans_their_shared_window(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    first: Final = _weather_tool_call()
+    second: Final = _weather_tool_call()
+    question: Final = {"role": "user", "content": "Weather in Paris and Rome?"}
+    agent: Final = {"trace_id": trace_id, "agent_id": "Planner"}
+    await litellm.acompletion(
+        model="gpt-3.5-turbo", messages=[question], mock_tool_calls=[first, second], metadata=agent
+    )
+    await _flush_langfuse()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[
+            question,
+            {"role": "assistant", "content": None, "tool_calls": [first, second]},
+            {"role": "tool", "tool_call_id": first["id"], "content": "rainy"},
+            {"role": "tool", "tool_call_id": second["id"], "content": "sunny"},
+        ],
+        mock_response="Rainy and sunny.",
+        metadata=agent,
+    )
+    await _flush_langfuse()
+
+    (agent_node,) = {span["span_id"] for span in _spans_of_type(route, "agent")}
+    (batch,) = tuple(span for span in _spans_of_type(route, "span") if span["name"] == "tools ×2")
+    tools: Final = _spans_of_type(route, "tool")
+    asked, answered = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
+    assert batch["parent_span_id"] == agent_node
+    assert [tool["parent_span_id"] for tool in tools] == [batch["span_id"], batch["span_id"]]
+    assert batch["start"] == pytest.approx(asked["end"], abs=2_000)
+    assert batch["end"] == answered["start"]
+    assert {(tool["start"], tool["end"]) for tool in tools} == {(batch["start"], batch["end"])}
+    assert _attributes(batch)["langfuse.observation.metadata.tool_calls"] == 2
+
+
+@pytest.mark.asyncio
+async def test_langfuse_a_single_tool_gets_no_wrapping_node(langfuse_export: tuple[respx.Route, str]) -> None:
+    route, trace_id = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=_loop_follow_up("Weather in Paris?", tool_call),
+        mock_response="It is sunny.",
+        metadata={"trace_id": trace_id},
+    )
+    await _flush_langfuse()
+
+    assert len(_spans_of_type(route, "tool")) == 1
+    assert _spans_of_type(route, "span") == ()
