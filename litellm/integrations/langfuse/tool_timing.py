@@ -10,7 +10,6 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from itertools import chain
 from math import isfinite
 from types import MappingProxyType
 from typing import Final
@@ -83,17 +82,10 @@ def tool_window(
 
 @dataclass(frozen=True, slots=True)
 class ReportedTiming:
-    """When the caller says one tool ran, on the caller's own clock."""
+    """How long the caller says one tool ran. ``started_ms`` is its own clock, or None when it sent a duration only."""
 
-    started_ms: float
+    started_ms: float | None
     duration_ms: float
-
-
-@dataclass(frozen=True, slots=True)
-class _SentTiming:
-    call_id: str | None
-    name: str | None
-    timing: ReportedTiming
 
 
 def _milliseconds(value: object) -> float | None:
@@ -102,47 +94,29 @@ def _milliseconds(value: object) -> float | None:
     return float(value) if isfinite(value) and value >= 0 else None
 
 
-def _sent_timing(entry: object) -> _SentTiming | None:
-    fields: Final = as_str_mapping(entry)
-    if fields is None:
+def _reported_timing(value: object) -> ReportedTiming | None:
+    duration: Final = _milliseconds(value)
+    if duration is not None:
+        return ReportedTiming(started_ms=None, duration_ms=duration) if duration <= _MAX_REPORTED_MS else None
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != 2:
         return None
-    started: Final = _milliseconds(fields.get("start"))
-    ended: Final = _milliseconds(fields.get("end"))
+    started: Final = _milliseconds(value[0])
+    ended: Final = _milliseconds(value[1])
     if started is None or ended is None or not 0 <= ended - started <= _MAX_REPORTED_MS:
         return None
-    call_id: Final = fields.get("id")
-    name: Final = fields.get("name")
-    return _SentTiming(
-        call_id=call_id if isinstance(call_id, str) and call_id else None,
-        name=name if isinstance(name, str) and name else None,
-        timing=ReportedTiming(started_ms=started, duration_ms=ended - started),
-    )
+    return ReportedTiming(started_ms=started, duration_ms=ended - started)
 
 
-def reported_timings(raw: object, calls: Sequence[tuple[str, str | None]]) -> Mapping[str, ReportedTiming]:
-    """The tool timings a caller sent, matched to the ``(call id, tool name)`` pairs this request delivers.
+def reported_timings(raw: object, call_ids: Iterable[str]) -> Mapping[str, ReportedTiming]:
+    """The ``tool_timings`` a caller sent, kept for the tool calls this request delivers and only when well formed.
 
-    ``raw`` is a list of ``{"name": ..., "start": ms, "end": ms}`` entries in the order the tools ran. An entry
-    that carries the call's ``id`` goes to that call. Any other entry goes to the next call of the same tool name
-    that is still without a timing, so a caller that only wraps its tool functions never needs the call ids.
-    Malformed entries are dropped.
+    Each value is either ``[start_ms, end_ms]`` on the caller's clock or a duration in milliseconds.
     """
-    if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+    sent: Final = as_str_mapping(raw)
+    if sent is None:
         return MappingProxyType({})
-    sent: Final = tuple(entry for entry in (_sent_timing(item) for item in raw) if entry is not None)
-    call_ids: Final = frozenset(call_id for call_id, _ in calls)
-    by_id: Final = {entry.call_id: entry.timing for entry in sent if entry.call_id in call_ids}
-    unclaimed: Final = tuple(entry for entry in sent if entry.call_id not in call_ids)
-    waiting: Final = tuple((call_id, name) for call_id, name in calls if call_id not in by_id)
-    by_name: Final = chain.from_iterable(
-        zip(
-            (call_id for call_id, call_name in waiting if call_name == name),
-            (entry.timing for entry in unclaimed if entry.name == name),
-            strict=False,
-        )
-        for name in frozenset(name for _, name in waiting if name is not None)
-    )
-    return MappingProxyType({**by_id, **dict(by_name)})
+    parsed: Final = ((call_id, _reported_timing(sent.get(call_id))) for call_id in call_ids)
+    return MappingProxyType({call_id: timing for call_id, timing in parsed if timing is not None})
 
 
 def reported_windows(
@@ -154,8 +128,12 @@ def reported_windows(
     lands in the right place. The earliest tool starts when its call left the gateway, or, when that moment is
     unknown, the batch ends when its results arrived.
     """
-    first_started_ms: Final = min((timing.started_ms for timing in timings.values()), default=0.0)
-    offsets: Final = {call_id: timing.started_ms - first_started_ms for call_id, timing in timings.items()}
+    starts: Final = tuple(timing.started_ms for timing in timings.values() if timing.started_ms is not None)
+    first_started_ms: Final = min(starts) if starts else 0.0
+    offsets: Final = {
+        call_id: (timing.started_ms - first_started_ms) if timing.started_ms is not None else 0.0
+        for call_id, timing in timings.items()
+    }
     batch_ms: Final = max((offsets[call_id] + timing.duration_ms for call_id, timing in timings.items()), default=0.0)
     anchor: Final = handed_out_at if handed_out_at is not None else delivered_at - timedelta(milliseconds=batch_ms)
     return MappingProxyType(

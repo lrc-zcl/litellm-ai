@@ -220,7 +220,7 @@ docker compose logs -f litellm-1
 - 工具跟踪支持 Chat Completions、Anthropic Messages 和 Responses API 三种请求格式。
 - 请求头带 `x-litellm-agent-id` 时，trace 里会多一个 `invoke_agent <agent 名>` 节点，这个 agent 的模型调用和工具都挂在它下面。一条 trace 里有几个 agent 就有几个节点。同一个 agent 的两次调用如果在 1 秒内先后结束并且落在不同实例，这个节点的耗时可能少算最后一步。
 - 模型调用节点的名字固定是网关侧的模型名，调用方传的 `generation_name` 不生效。
-- 调用方可以在带回工具结果的那次请求里，用请求头 `x-litellm-tool-timings`（或请求体的 `metadata.tool_timings`）传每个工具的真实耗时。内容是 JSON 数组，按执行顺序每个工具一项：`{"name": 工具名, "start": 开始毫秒, "end": 结束毫秒}`。网关按工具名对应，同名工具按顺序对应，不需要工具调用的 id。传了的工具显示真实耗时，没传或对不上的照旧由网关推算。网关只用耗时和工具之间的间隔，调用方的时钟不用和网关对齐。
+- 调用方可以在带回工具结果的那次请求里，通过 `metadata.tool_timings` 传每个工具的真实耗时，格式是 `{工具调用 id: [开始毫秒, 结束毫秒]}`，值也可以只写耗时的毫秒数。传了的工具显示真实耗时，没传的照旧由网关推算。网关只用耗时和工具之间的间隔，调用方的时钟不用和网关对齐。
 - 工具是否失败是从工具发回给模型的结果里识别的，因为 Chat Completions 和 Responses API 没有表示工具失败的字段。命中下面任意一条就把工具节点标成错误并带上错误信息：Anthropic 格式的工具结果带 `is_error: true`；结果是 JSON 对象且 `success`、`ok` 为 `false`，或 `isError`、`failed` 为 `true`，或 `status` 是 `error`、`failed`，或 `error` 字段有内容；结果的任意一段文字以 `Error:`、`[ERROR]`、`Error executing`、`Error invoking`、`Exception:`、`Traceback`、`Failed to` 这类报错写法开头，或以异常类名开头。这些规则覆盖了 AgentScope 和 LangGraph 的写法。用别的方式表示失败的工具不会被标出来。
 - trace 的 input 是用户在这一轮说的话，由网关从请求里取最后一条用户消息得到，调用方不用传。用户消息分成多段时，整段被一对 XML 标签包住的部分（比如 `<turn_context>...</turn_context>`）会被当成上下文去掉。完整的消息仍然在每个模型调用节点的 input 里。
 - 只有 `/health/readiness`、`/openapi.json`、`/docs`、`/redoc` 这几个地址限制为服务器本机访问。

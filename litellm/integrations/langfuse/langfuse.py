@@ -1,6 +1,5 @@
 #### What this does ####
 #    On success, logs events to Langfuse
-import json
 import os
 import re
 import traceback
@@ -141,28 +140,6 @@ def _sent_trace_id_header(proxy_server_request: object) -> bool:
     if headers is None:
         return False
     return any(isinstance(key, str) and key.lower() == "x-litellm-trace-id" for key, _ in _widened_items(headers))
-
-
-def _tool_timings_header(proxy_server_request: object) -> object:
-    """The JSON a caller put in ``x-litellm-tool-timings``, or None when the header is absent or not JSON."""
-    request: Final = _object_mapping(proxy_server_request)
-    headers: Final = _object_mapping(request.get("headers")) if request is not None else None
-    if headers is None:
-        return None
-    sent: Final = next(
-        (
-            value
-            for key, value in _widened_items(headers)
-            if isinstance(key, str) and key.lower() == "x-litellm-tool-timings"
-        ),
-        None,
-    )
-    if not isinstance(sent, str):
-        return None
-    try:
-        return json.loads(sent)
-    except ValueError:
-        return None
 
 
 def langfuse_trace_metadata(metadata: object, proxy_server_request: object) -> Mapping[str, object]:
@@ -820,12 +797,7 @@ class LangFuseLogger:
             )
             session_id: Final = clean_metadata.pop("session_id", None)
             trace_name = cast(str | None, clean_metadata.pop("trace_name", None))
-            sent_tool_timings: Final = clean_metadata.pop("tool_timings", None)
-            caller_tool_timings: Final = (
-                sent_tool_timings
-                if sent_tool_timings is not None
-                else _tool_timings_header(litellm_params.get("proxy_server_request"))
-            )
+            caller_tool_timings: Final = clean_metadata.pop("tool_timings", None)
             clean_metadata.pop("trace_id", None)
             existing_trace_id: Final = clean_metadata.pop("existing_trace_id", None)
             requested_trace_keys: Final = _as_steering_key_sequence(clean_metadata.pop("update_trace_keys", ()))
@@ -1392,9 +1364,7 @@ def _log_tool_exchanges(
         reported_windows(
             handed_out_at=min(handed_out) if handed_out else None,
             delivered_at=delivered_at,
-            timings=reported_timings(
-                caller_timings, tuple((exchange.call.id, exchange.call.name) for exchange in exchanges)
-            ),
+            timings=reported_timings(caller_timings, inferred),
         )
         if delivered_at is not None
         else _NO_WINDOWS

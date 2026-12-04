@@ -81,44 +81,35 @@ def test_a_subject_keeps_the_earliest_moment_it_was_seen_in_its_trace():
 
 
 _DELIVERED = _HANDED_OUT + timedelta(seconds=9)
-_CALLER_CLOCK_MS = 1_000_000_000_000.0
 
 
-def _entry(name: str, start_s: float, end_s: float, **extra: object) -> dict[str, object]:
-    return {"name": name, "start": _CALLER_CLOCK_MS + start_s * 1000, "end": _CALLER_CLOCK_MS + end_s * 1000, **extra}
-
-
-def test_reported_tools_are_matched_by_name_in_the_order_they_ran_and_keep_their_gaps():
+def test_reported_tools_keep_their_own_durations_and_gaps_on_the_gateway_clock():
     from litellm.integrations.langfuse.tool_timing import reported_timings, reported_windows
 
-    calls = (("call_1", "search"), ("call_2", "scrape"), ("call_3", "search"), ("call_4", "clock"))
+    caller_clock_ms = 1_000_000_000_000.0
     timings = reported_timings(
-        [_entry("search", 0, 2), _entry("search", 2, 5), _entry("scrape", 5, 5.5), _entry("unknown_tool", 0, 1)],
-        calls,
+        {
+            "call_a": [caller_clock_ms, caller_clock_ms + 2000],
+            "call_b": [caller_clock_ms + 2000, caller_clock_ms + 5000],
+            "call_c": 1500,
+            "call_other_request": [caller_clock_ms, caller_clock_ms + 1],
+        },
+        ("call_a", "call_b", "call_c", "call_not_reported"),
     )
 
     windows = reported_windows(handed_out_at=_HANDED_OUT, delivered_at=_DELIVERED, timings=timings)
 
     assert dict(windows) == {
-        "call_1": (_HANDED_OUT, _HANDED_OUT + timedelta(seconds=2)),
-        "call_3": (_HANDED_OUT + timedelta(seconds=2), _HANDED_OUT + timedelta(seconds=5)),
-        "call_2": (_HANDED_OUT + timedelta(seconds=5), _HANDED_OUT + timedelta(seconds=5.5)),
+        "call_a": (_HANDED_OUT, _HANDED_OUT + timedelta(seconds=2)),
+        "call_b": (_HANDED_OUT + timedelta(seconds=2), _HANDED_OUT + timedelta(seconds=5)),
+        "call_c": (_HANDED_OUT, _HANDED_OUT + timedelta(seconds=1.5)),
     }
-
-
-def test_a_reported_tool_that_names_its_call_id_goes_to_that_call_before_name_matching():
-    from litellm.integrations.langfuse.tool_timing import reported_timings
-
-    calls = (("call_1", "search"), ("call_2", "search"))
-    timings = reported_timings([_entry("search", 0, 1), _entry("search", 1, 4, id="call_1")], calls)
-
-    assert {call_id: timing.duration_ms for call_id, timing in timings.items()} == {"call_1": 3000, "call_2": 1000}
 
 
 def test_reported_tools_end_at_delivery_when_the_call_was_never_seen_leaving():
     from litellm.integrations.langfuse.tool_timing import reported_timings, reported_windows
 
-    timings = reported_timings([_entry("a", 5, 7), _entry("b", 6, 9)], (("call_a", "a"), ("call_b", "b")))
+    timings = reported_timings({"call_a": [5000, 7000], "call_b": [6000, 9000]}, ("call_a", "call_b"))
 
     windows = reported_windows(handed_out_at=None, delivered_at=_DELIVERED, timings=timings)
 
@@ -132,21 +123,22 @@ def test_reported_tools_end_at_delivery_when_the_call_was_never_seen_leaving():
     "raw",
     [
         None,
-        "search=1200",
-        {"search": [1000, 2000]},
-        [["search", 1000, 2000]],
-        [{"name": "search", "start": "1000", "end": 2000}],
-        [{"name": "search", "start": True, "end": 2000}],
-        [{"name": "search", "start": -5, "end": 2000}],
-        [{"name": "search", "start": float("nan"), "end": 2000}],
-        [{"name": "search", "start": 2000, "end": 1000}],
-        [{"name": "search", "start": 1000}],
-        [{"name": "search", "start": 0, "end": 25 * 3600 * 1000}],
-        [{"name": "other", "start": 1000, "end": 2000}],
-        [{"start": 1000, "end": 2000}],
+        "call_a=1200",
+        ["call_a", 1200],
+        {"call_a": "1200"},
+        {"call_a": True},
+        {"call_a": -5},
+        {"call_a": float("nan")},
+        {"call_a": [2000, 1000]},
+        {"call_a": [1000]},
+        {"call_a": [1000, 2000, 3000]},
+        {"call_a": [1000, "2000"]},
+        {"call_a": 25 * 3600 * 1000},
+        {"call_a": [0, 25 * 3600 * 1000]},
+        {"call_a": {"start": 1, "end": 2}},
     ],
 )
-def test_malformed_or_unmatched_reported_timings_are_ignored(raw: object):
+def test_malformed_reported_timings_are_ignored(raw: object):
     from litellm.integrations.langfuse.tool_timing import reported_timings
 
-    assert dict(reported_timings(raw, (("call_a", "search"),))) == {}
+    assert dict(reported_timings(raw, ("call_a",))) == {}
