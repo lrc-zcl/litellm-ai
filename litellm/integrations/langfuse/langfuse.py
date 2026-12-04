@@ -1004,7 +1004,10 @@ class LangFuseLogger:
                 trace_attributes,
             )
 
-            joins_agent_loop: Final = agent_loop is not None and agent_loop.continued
+            tool_exchanges: Final = new_tool_exchanges(kwargs)
+            joins_agent_loop: Final = (agent_loop is not None and agent_loop.continued) or (
+                caller_chose_trace and bool(tool_exchanges)
+            )
 
             resolved_trace_id: Final = resolve_trace_id(call_trace_id)  # pyright: ignore[reportArgumentType]  # metadata value, str or None at runtime
             continued_trace: Final = existing_trace_id is not None or joins_agent_loop
@@ -1059,7 +1062,7 @@ class LangFuseLogger:
                 _log_tool_exchanges(
                     tracing=self.tracing,
                     trace_id=resolved_trace_id,
-                    exchanges=new_tool_exchanges(kwargs),
+                    exchanges=tool_exchanges,
                     delivered_at=start_time,
                     clock=tool_clock,
                     public=trace_public,

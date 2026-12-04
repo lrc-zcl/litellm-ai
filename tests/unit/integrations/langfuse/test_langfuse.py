@@ -628,6 +628,34 @@ async def test_langfuse_tool_run_joins_the_trace_the_caller_named(langfuse_expor
     assert _attributes(tools[0])["langfuse.observation.output"] == "redacted-by-litellm"
 
 
+@pytest.mark.asyncio
+async def test_langfuse_trace_the_caller_named_keeps_the_question_as_its_input_after_a_tool_run(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    question: Final = "Weather in Paris?"
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[{"role": "user", "content": question}],
+        mock_tool_calls=[tool_call],
+        metadata={"trace_id": trace_id},
+    )
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=_loop_follow_up(question, tool_call),
+        mock_response="It is sunny in Paris.",
+        metadata={"trace_id": trace_id},
+    )
+    await _flush_langfuse()
+
+    asked, answered = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
+    assert asked["parent_span_id"] is None
+    assert answered["parent_span_id"] is not None
+    assert "langfuse.trace.input" not in _attributes(answered)
+    assert _attributes(answered)["langfuse.trace.output"]["content"] == "It is sunny in Paris."
+
+
 def _loop_follow_up(question: str, tool_call: Mapping[str, object]) -> list[dict[str, object]]:
     return [
         {"role": "user", "content": question},
