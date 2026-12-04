@@ -115,25 +115,24 @@ def _is_context_block(text: str) -> bool:
     return _WRAPPED_CONTEXT.fullmatch(text.strip()) is not None
 
 
-def _own_words(item: Mapping[str, object]) -> str | None:
+def _texts(item: Mapping[str, object]) -> tuple[str, ...]:
     content: Final = item.get("content")
-    if isinstance(content, str):
-        return content.strip() or None
-    texts: Final = tuple(
-        text.strip() for text in (block.get("text") for block in _mappings(content)) if isinstance(text, str)
-    )
-    spoken: Final = tuple(text for text in texts if text and not _is_context_block(text))
-    return "\n\n".join(spoken or tuple(text for text in texts if text)) or None
+    parts: Final = (content,) if isinstance(content, str) else (block.get("text") for block in _mappings(content))
+    stripped: Final = tuple(part.strip() for part in parts if isinstance(part, str))
+    return tuple(text for text in stripped if text)
+
+
+def _without_context(texts: Sequence[str]) -> tuple[str, ...]:
+    return tuple(text for text in texts if not _is_context_block(text))
 
 
 def user_question(kwargs: Mapping[str, object]) -> str | None:
-    """What the user last said in this request, without the context blocks the caller wrapped around it."""
-    said: Final = tuple(
-        words
-        for words in (_own_words(item) for item in _conversation(kwargs) if item.get("role") == "user")
-        if words is not None
-    )
-    return said[-1] if said else None
+    """What the user last said in this request, without the context the caller wrapped around or sent after it."""
+    user_turns: Final = tuple(_texts(item) for item in _conversation(kwargs) if item.get("role") == "user")
+    said: Final = tuple(texts for texts in user_turns if texts)
+    spoken: Final = tuple(own for own in (_without_context(texts) for texts in said) if own)
+    chosen: Final = spoken[-1] if spoken else said[-1] if said else ()
+    return "\n\n".join(chosen) or None
 
 
 def _anchor(items: Sequence[Mapping[str, object]], first_call: ToolCall) -> str:

@@ -318,6 +318,27 @@ def test_image_content_in_a_chat_request_does_not_hide_the_tool_result():
             {"messages": [{"role": "user", "content": [{"type": "text", "text": "<ctx>only context</ctx>"}]}]},
             "<ctx>only context</ctx>",
         ),
+        (
+            {
+                "messages": [
+                    {"role": "user", "content": [{"type": "text", "text": "Weather in Paris?"}]},
+                    {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "<system-reminder>note:\n<timezone>UTC</timezone>\n</system-reminder>",
+                            }
+                        ],
+                    },
+                ]
+            },
+            "Weather in Paris?",
+        ),
+        (
+            {"messages": [{"role": "user", "content": "Weather?"}, {"role": "user", "content": "<ctx>x</ctx>"}]},
+            "Weather?",
+        ),
         ({"input": "Weather in Paris?"}, "Weather in Paris?"),
         (
             {"input": [{"role": "user", "content": [{"type": "input_text", "text": "Weather in Paris?"}]}]},
@@ -331,6 +352,8 @@ def test_image_content_in_a_chat_request_does_not_hide_the_tool_result():
         "context blocks around the question, with a tool loop after it",
         "anthropic tool result is not the question",
         "a message that is only a context block is kept",
+        "a reminder the framework sends as its own user message",
+        "a context block sent as a plain string",
         "responses api string",
         "responses api parts",
         "embedding input",
