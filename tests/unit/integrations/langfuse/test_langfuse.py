@@ -849,3 +849,55 @@ async def test_langfuse_a_single_tool_gets_no_wrapping_node(langfuse_export: tup
 
     assert len(_spans_of_type(route, "tool")) == 1
     assert _spans_of_type(route, "span") == ()
+
+
+@pytest.mark.asyncio
+async def test_langfuse_tools_of_one_reply_get_the_durations_the_caller_reported(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, trace_id = langfuse_export
+    slow: Final = _weather_tool_call()
+    fast: Final = _weather_tool_call()
+    unreported: Final = _weather_tool_call()
+    question: Final = {"role": "user", "content": "Weather in three cities?"}
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[question],
+        mock_tool_calls=[slow, fast, unreported],
+        metadata={"trace_id": trace_id},
+    )
+    await _flush_langfuse()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo",
+        messages=[
+            question,
+            {"role": "assistant", "content": None, "tool_calls": [slow, fast, unreported]},
+            {"role": "tool", "tool_call_id": slow["id"], "content": "rainy"},
+            {"role": "tool", "tool_call_id": fast["id"], "content": "sunny"},
+            {"role": "tool", "tool_call_id": unreported["id"], "content": "windy"},
+        ],
+        mock_response="Rainy, sunny, and windy.",
+        metadata={
+            "trace_id": trace_id,
+            "tool_timings": [
+                {"name": "get_weather", "start": 50_000, "end": 53_000},
+                {"name": "get_weather", "start": 50_000, "end": 50_400},
+            ],
+        },
+    )
+    await _flush_langfuse()
+
+    tools: Final = {
+        _attributes(span)["langfuse.observation.metadata.tool_call_id"]: span for span in _spans_of_type(route, "tool")
+    }
+    asked, answered = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
+    durations_ms: Final = {call_id: round((span["end"] - span["start"]) / 1_000_000) for call_id, span in tools.items()}
+    assert (durations_ms[slow["id"]], durations_ms[fast["id"]]) == (3000, 400)
+    assert tools[slow["id"]]["start"] == pytest.approx(asked["end"], abs=2_000)
+    assert tools[unreported["id"]]["end"] == answered["start"]
+    assert {call_id: _attributes(span)["langfuse.observation.metadata.timing"] for call_id, span in tools.items()} == {
+        slow["id"]: "reported by the caller",
+        fast["id"]: "reported by the caller",
+        unreported["id"]: "inferred by the gateway",
+    }
+    assert "langfuse.observation.metadata.tool_timings" not in _attributes(answered)
