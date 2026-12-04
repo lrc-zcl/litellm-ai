@@ -155,13 +155,18 @@ def _response_items(response_obj: object) -> tuple[Mapping[str, object], ...]:
     return (*messages, *_mappings(_field(response_obj, "output")), {"content": _field(response_obj, "content")})
 
 
+def handed_out_tool_calls(response_obj: object) -> tuple[ToolCall, ...]:
+    """The tool calls a model reply asks the caller to run."""
+    return _calls(_response_items(response_obj))
+
+
 def tool_chain(kwargs: Mapping[str, object], response_obj: object) -> ToolChain | None:
     """Which agent loop this model call belongs to, or None when no tool has been called yet."""
     items: Final = _conversation(kwargs)
     requested: Final = _calls(items)
     if requested:
         return ToolChain(anchor=_anchor(items, requested[0]), continued=True)
-    answered: Final = _calls(_response_items(response_obj))
+    answered: Final = handed_out_tool_calls(response_obj)
     if answered:
         return ToolChain(anchor=_anchor(items, answered[0]), continued=False)
     return None

@@ -14,12 +14,19 @@ from packaging.version import Version
 
 import litellm
 from litellm._logging import verbose_logger
+from litellm.caching.base_cache import BaseCache
 from litellm.constants import MAX_LANGFUSE_INITIALIZED_CLIENTS
 from litellm.integrations.langfuse.langfuse_mock_client import (
     create_mock_langfuse_client,
     should_use_langfuse_mock,
 )
-from litellm.integrations.langfuse.tool_calls import ToolExchange, new_tool_exchanges, tool_chain
+from litellm.integrations.langfuse.tool_calls import (
+    ToolExchange,
+    handed_out_tool_calls,
+    new_tool_exchanges,
+    tool_chain,
+)
+from litellm.integrations.langfuse.tool_timing import remember_handed_out, shared_store, tool_started_at
 from litellm.litellm_core_utils.core_helpers import (
     as_str_mapping,
     filter_exceptions_from_params,
@@ -1047,16 +1054,24 @@ class LangFuseLogger:
                 public=trace_public,
                 attributes=MappingProxyType({**generation_attributes, **trace_level_attributes}),
             )
+            tool_clock: Final = shared_store()
             try:
                 _log_tool_exchanges(
                     tracing=self.tracing,
                     trace_id=resolved_trace_id,
                     exchanges=new_tool_exchanges(kwargs),
                     delivered_at=start_time,
+                    clock=tool_clock,
                     public=trace_public,
                     mask_input=mask_input,
                     mask_output=mask_output,
                     masking_function=masking_function,
+                )
+                remember_handed_out(
+                    store=tool_clock,
+                    trace_id=resolved_trace_id,
+                    call_ids=(call.id for call in handed_out_tool_calls(response_obj)),
+                    at=end_time,
                 )
                 log_provider_specific_information_as_span(
                     tracing=self.tracing, parent=generation, enrichments=enrichments
@@ -1268,14 +1283,16 @@ def _log_tool_exchanges(
     trace_id: str,
     exchanges: Sequence[ToolExchange],
     delivered_at: datetime | None,
+    clock: BaseCache,
     public: bool | None,
     mask_input: bool,
     mask_output: bool,
     masking_function: object,
 ) -> None:
-    """Report each tool the caller ran since its last model call, stamped with when its result reached the gateway.
+    """Report each tool the caller ran since its last model call.
 
-    The gateway cannot see the tool run, so the observation carries the call and its result but no duration.
+    The gateway cannot see the tool run. The observation spans from the model reply that asked for the tool to the
+    request that brought its result back, and has no duration when that reply was not seen.
     """
     from litellm.integrations.langfuse.langfuse_sdk import (
         observation_attributes,
@@ -1294,7 +1311,9 @@ def _log_tool_exchanges(
             trace_id=trace_id,
             observation_id=resolve_observation_id(f"{trace_id}:{exchange.call.id}"),
             name=exchange.call.name or "tool",
-            start_time=delivered_at,
+            start_time=tool_started_at(
+                store=clock, trace_id=trace_id, call_id=exchange.call.id, delivered_at=delivered_at
+            ),
             public=public,
             attributes=observation_attributes(
                 observation_type="tool",

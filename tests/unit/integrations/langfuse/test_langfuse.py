@@ -71,6 +71,8 @@ def _exported_spans(route: respx.Route) -> tuple[dict[str, object], ...]:
             "span_id": span.span_id.hex(),
             "parent_span_id": span.parent_span_id.hex() or None,
             "name": span.name,
+            "start": span.start_time_unix_nano,
+            "end": span.end_time_unix_nano,
             "attributes": {attribute.key: _decode_attribute(attribute.value) for attribute in span.attributes},
         }
         for request in exported
@@ -568,6 +570,28 @@ async def test_langfuse_agent_loop_lands_in_one_trace_with_the_tool_the_caller_r
     assert tool_attributes["langfuse.observation.input"] == {"city": "Paris"}
     assert tool_attributes["langfuse.observation.output"] == "sunny, 21C"
     assert tool_attributes["langfuse.observation.metadata.tool_call_id"] == tool_call["id"]
+
+
+@pytest.mark.asyncio
+async def test_langfuse_tool_run_lasts_from_the_reply_that_asked_for_it_to_the_request_that_answered_it(
+    langfuse_export: tuple[respx.Route, str],
+) -> None:
+    route, _ = langfuse_export
+    tool_call: Final = _weather_tool_call()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo", messages=[{"role": "user", "content": "Weather in Paris?"}], mock_tool_calls=[tool_call]
+    )
+    await _flush_langfuse()
+    await litellm.acompletion(
+        model="gpt-3.5-turbo", messages=_loop_follow_up("Weather in Paris?", tool_call), mock_response="It is sunny."
+    )
+    await _flush_langfuse()
+
+    (tool,) = _spans_of_type(route, "tool")
+    asked, answered = sorted(_spans_of_type(route, "generation"), key=lambda span: span["start"])
+    rounding_ns: Final = 2_000
+    assert tool["start"] == pytest.approx(asked["end"], abs=rounding_ns)
+    assert tool["end"] == answered["start"]
 
 
 @pytest.mark.asyncio

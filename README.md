@@ -215,7 +215,8 @@ docker compose logs -f litellm-1
 
 ## 需要知道的限制
 
-- 工具调用的跟踪目前没有耗时，只有工具名、入参和返回值。
+- 工具调用的耗时是网关推算的，从模型返回工具调用的时刻算到下一次请求带回工具结果的时刻。它包含网络往返和 agent 自身的处理时间，所以会比工具真实的执行时间略长。同一轮并行调用的多个工具会显示相同的耗时。
+- 工具耗时依赖 Redis 在两个实例之间共享时间点，`ha-config.yaml` 里的 `cache` 配置不能去掉。记录保留 1 小时，工具执行超过 1 小时就不显示耗时。
 - 工具跟踪支持 Chat Completions、Anthropic Messages 和 Responses API 三种请求格式。
 - 只有 `/health/readiness`、`/openapi.json`、`/docs`、`/redoc` 这几个地址限制为服务器本机访问。
 - 网络子网固定为 `172.28.0.0/24`。和服务器上别的 Docker 网络冲突时，要同时改 `docker-compose.yml` 和 `nginx.conf` 里的地址。
