@@ -956,12 +956,7 @@ class LangFuseLogger:
 
             custom_llm_provider: Final = cast(str | None, kwargs.get("custom_llm_provider"))
             model_name: Final = reconstruct_model_name(kwargs.get("model", ""), custom_llm_provider, metadata)
-            requested_generation_name: Final = clean_metadata.pop("generation_name", None)
-            generation_name: Final = (
-                str(requested_generation_name)
-                if requested_generation_name is not None
-                else model_name or f"litellm-{cast(str, kwargs.get('call_type', 'completion'))}"
-            )
+            generation_name: Final = model_name or f"litellm-{cast(str, kwargs.get('call_type', 'completion'))}"
 
             if response_obj is not None:
                 system_fingerprint = getattr(response_obj, "system_fingerprint", None)
