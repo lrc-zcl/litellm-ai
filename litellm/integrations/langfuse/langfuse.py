@@ -26,7 +26,7 @@ from litellm.integrations.langfuse.tool_calls import (
     new_tool_exchanges,
     tool_chain,
 )
-from litellm.integrations.langfuse.tool_timing import remember_handed_out, shared_store, tool_started_at
+from litellm.integrations.langfuse.tool_timing import remember_handed_out, shared_store, tool_window
 from litellm.litellm_core_utils.core_helpers import (
     as_str_mapping,
     filter_exceptions_from_params,
@@ -1306,14 +1306,15 @@ def _log_tool_exchanges(
         return LangFuseLogger._apply_masking_function(value, masking_function)  # pyright: ignore[reportPrivateUsage]  # the logger's own masking helper
 
     for exchange in exchanges:
+        started_at, ended_at = tool_window(
+            store=clock, trace_id=trace_id, call_id=exchange.call.id, delivered_at=delivered_at
+        )
         start_trace_observation(
             tracing=tracing,
             trace_id=trace_id,
             observation_id=resolve_observation_id(f"{trace_id}:{exchange.call.id}"),
             name=exchange.call.name or "tool",
-            start_time=tool_started_at(
-                store=clock, trace_id=trace_id, call_id=exchange.call.id, delivered_at=delivered_at
-            ),
+            start_time=started_at,
             public=public,
             attributes=observation_attributes(
                 observation_type="tool",
@@ -1321,7 +1322,7 @@ def _log_tool_exchanges(
                 output="redacted-by-litellm" if mask_output else masked(exchange.output),
                 metadata=MappingProxyType({"tool_call_id": exchange.call.id}),
             ),
-        ).end(delivered_at)
+        ).end(ended_at)
 
 
 def _add_prompt_to_generation_params(
